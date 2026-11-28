@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "niome"
+version = "0.1.0"
+description = "Bittensor subnet: king-of-the-hill competition for fine-tuned DeepVariant short-read SV calling (rare-disease focus)"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pysam>=0.22", "cryptography>=41"]
+
+[project.optional-dependencies]
+chain = ["bittensor>=11"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+niome-validator = "niome.validator.neuron:main"
+niome-miner = "niome.miner.submit:main"
+niome-task = "niome.genome.task:main"
+niome-score = "niome.scoring.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["niome*"]
+
+[tool.setuptools.package-data]
+"niome.dv" = ["base_spec.json", "tools/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["dv: needs the DeepVariant rootfs (NIOME_DV_ROOT)"]

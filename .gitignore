@@ -1,0 +1,93 @@
+# ============================================================
+# NIOME .gitignore
+# ============================================================
+
+# ----------------------------
+# Python bytecode / packaging
+# ----------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# ----------------------------
+# Virtual environments
+# ----------------------------
+.venv/
+venv/
+env/
+
+# ----------------------------
+# Testing / tooling caches
+# ----------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# ----------------------------
+# Editors / OS
+# ----------------------------
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# ----------------------------
+# Local resource caches (rebuilt by scripts/build_resources.py)
+# Tracked resources/*.gz files are NOT ignored.
+# ----------------------------
+resources/cache/
+resources/.cache/
+
+# ----------------------------
+# Runtime output (epoch working dirs, scoring runs, benchmarks)
+# ----------------------------
+runs/
+output/
+outputs/
+logs/
+*.log
+
+# ----------------------------
+# Secrets and local config (never commit)
+# ----------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*_private*
+wallet*/
+.bittensor/
+
+# ----------------------------
+# Large model / genomic data artifacts
+# (*.gz, *.parquet, etc. are handled by .gitattributes / LFS)
+# ----------------------------
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.bam
+*.bai
+*.cram
+*.crai
+*.vcf
+*.vcf.gz.tbi
+*.fa.fai
+*.fai
+*.gzi
+
+
+/tools
+/work
+/subnet-dashboard
+
+*.npz
+*.dvw

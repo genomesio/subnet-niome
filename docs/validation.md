@@ -1,0 +1,170 @@
+# Validation
+
+This page covers how a submission goes from an on-chain commitment to a score (Part A), how an
+epoch decides the king and sets weights (Part B), and every parameter (Part C). Given the chain
+state, everything is deterministic, so honest validators agree.
+
+## Part A: from commitment to score
+
+### A.1 Commitment and envelope
+
+A miner publishes one plain channel-0 commitment per epoch. A later commitment replaces the
+earlier one.
+
+```
+svs3|<epoch>|<model hash>|<envelope sha256>|<envelope url>
+```
+
+- `epoch`: ASCII digits only, the epoch whose submission window is open.
+- `model hash`: the canonical tensor digest of the `.dvw` (see [model.md](model.md)).
+- `envelope`: binary v2 (`privacy/envelope.py`), ChaCha20-Poly1305 in 1 MiB STREAM chunks under
+  a random content key. The key is wrapped for every permitted validator's X25519 key (published
+  by each validator as `<public>/validator_key.json`, `{"hotkey", "key": "svsk1|x25519|<hex>"}`;
+  miners fetch them via `--key-source` / `NIOME_KEY_SOURCES`). The AAD binds the hotkey, the epoch
+  and the model hash.
+
+Commitments and neurons are read **as of `close − 1`** (`chain.commitments(0, block=close-1)`),
+so every validator sees the same entrants regardless of when it polls. A commitment counts for
+epoch `e` iff its commit block is in `[start(e) − (epoch_blocks − close_offset), close(e))`, i.e.
+`Schedule.accepts`, and its `epoch` field is `e`. A missing commit block is never defaulted to 0.
+
+### A.2 Intake (`validator/intake.py`)
+
+Every step is wrapped, so malformed input from one entry cannot stall the epoch.
+
+| step | failure status |
+|---|---|
+| decode commitment (strict digits, lowercase hex, http(s) URL, ≤ 512 B) | ignored |
+| download to a file: DNS resolved once and every address must be public (no loopback, private, link-local, metadata, NAT64 `64:ff9b::/96`, 6to4, Teredo); the connection is pinned to the vetted IP (no rebinding); no redirects; size cap while streaming; hard overall deadline enforced on every read; 3 retries on transient errors | `fetch` |
+| sha256(envelope) = committed | `hash` |
+| this validator is a recipient | `no-key` |
+| decrypt to a 0600 file; binding = (hotkey, epoch, model hash); truncation, trailing bytes or a reordered chunk → fail | `decrypt` |
+| `.dvw` validation ([model.md](model.md)) | `invalid` |
+| canonical digest = committed model hash | `hash` |
+| copy checks: `base-copy`, `near-copy` (delta sketch vs king and recent kings) | `base-copy`, `near-copy` |
+| dedupe: same hash (king > base > earliest first-seen) | `duplicate` |
+
+The submissions list (hotkey, uid, commit block, model hash, status) is published at
+`public/submissions/epoch_<e>.json` **before** scoring. Weights are never published unless the
+model becomes king.
+
+### A.3 Evaluation (`validator/evaluate.py`, `dv/runtime.py`)
+
+1. The task comes from `tasks/source.get_task`: a local build from the public seed (Part B.2).
+2. `make_examples` runs **once** with stock calling-mode flags on the public BAM and
+   `regions.bed`, and the examples are filtered to SV-sized sites: an ALT with a length
+   difference ≥ `MatchParams.sizefilt` (30 bp). Whole sites are kept, so multi-allelic
+   genotyping is unchanged.
+3. For each model (base, defending king, valid challengers):
+   - `dvtools npz2ckpt` rebuilds DeepVariant's InceptionV3 and assigns the weights.
+   - `call_variants` runs with `--batch_size 32`, `TF_USE_LEGACY_KERAS=1`,
+     `TF_ENABLE_ONEDNN_OPTS=0` and fixed threads.
+   - `postprocess_variants` writes the VCF.
+   - An empty candidate set gives a header-only VCF.
+4. Scoring uses `scoring.metrics.evaluate`: truvari-equivalent matching, per-window,
+   per-stratum counts ([scoring.md](scoring.md)).
+5. Identical scored output to a higher-priority model gives `copy-output`. A challenger with no
+   calls in the scored regions gives `empty`. A DeepVariant failure gives `run`.
+
+A model takes about a minute: about 30 s for `call_variants` on a 24-window task, plus about
+85 s once per task for the shared `make_examples`.
+
+## Part B: the epoch
+
+### B.1 Schedule (`validator/schedule.py`)
+
+```
+epoch e:   [start(e), start(e) + epoch_blocks)        14,400 blocks = 2 days (21,600 = 3 days)
+close(e) = start(e) + submission_close_offset          10,800: commitments at/after close roll to e+1
+seed(e)  = close(e) + seed_delay_blocks                local task seed = H(block_hash(seed), e, protocol)
+```
+
+Validators evaluate epoch `e` once `seed(e)` exists. This is the only format: the v2 realtime
+FIFO queue was removed (it is still in git history, `af9b24a`).
+
+### B.2 Task source (`tasks/source.py`)
+
+- **Task source** : every validator builds the task from the public seed. Resources are pinned
+  by sha256, minimap2 is pinned to 2.28-r1209, and alignment uses windows mode.
+
+### B.3 Decision (`validator/king.py`)
+
+- **Genesis king** = stock DeepVariant (`base:deepvariant-1.10.0-wgs`), owned by the owner uid.
+- **Base** is evaluated every epoch as a reference row (`vs_base_pct` on the leaderboard).
+- **Defending king** re-runs from its own published `.dvw` (`public/kings/<hash>.dvw`, re-verified
+  on load). If that bundle is missing or corrupt, or the king's hotkey is deregistered, the king
+  is invalid. A king that also resubmits is just another challenger, and its resubmission cannot
+  weaken its defence.
+- The best valid challenger (ties: the defending king first, then the earliest first-seen) takes
+  the crown iff
+  `composite(challenger) − composite(king) ≥ margin` **and** the 2.5% quantile of a paired
+  window bootstrap (`bootstrap_reps`, RNG seeded from the task seed) is > 0.
+- An invalid king loses to the best valid challenger. If there is none, base reclaims the crown.
+- Only the new king's weights are published (`publish_king`). Nothing else ever leaves the
+  validator.
+
+### B.4 Weights (`king.hotkey_weights`, `king.to_uid_vector`)
+
+Weights are computed **by hotkey** and mapped to uids only when they are set, so a uid recycled
+to a new hotkey earns nothing.
+
+- King: `king_share` (default 1.0 = winner-take-all; e.g. 0.70 leaves 30% for runners-up).
+- Runners-up: up to `max_runners_up`, with geometric `runner_up_decay`, **only if their score is
+  above base DeepVariant's** on this task.
+- Everything unassigned, and everything while the king is base, is burned to the owner. A hotkey
+  that has deregistered by weight-setting time is mapped to the owner uid.
+- Weights are re-asserted every `weights_interval_blocks`. A failed epoch keeps the previous
+  weights.
+
+### B.5 Robustness (`validator/neuron.py`)
+
+- Every chain call is guarded. An RPC error skips the poll and never kills the loop.
+- An epoch that raises counts one attempt; after `max_attempts` (3) it is skipped and weights
+  stay.
+- `--workdir` and `--public` must not overlap.
+- State writes are atomic (fsync and rename) and bounded: the last `keep_epochs` summaries are
+  kept, and first-seen records are pruned.
+- Private material (decrypted weights, envelopes, per-model VCFs, DeepVariant work dirs) is deleted
+  at the end of every epoch.
+
+## Part C: parameters
+
+| `EpochSpec` field | default | meaning |
+|---|---|---|
+| `genesis_block` | 9,608,000 | block where epoch 0 starts |
+| `epoch_blocks` | 14,400 | epoch length (2 days at 12 s; 21,600 = 3 days) |
+| `block_time_s` | 12.0 | block time used for countdowns |
+| `weights_interval_blocks` | 360 | weight re-assert cadence |
+| `submission_close_offset` | 10,800 | commitments after this offset roll to the next epoch (12 h before the end) |
+| `seed_delay_blocks` | 10 | seed block = close + delay |
+| `margin` | 0.05 | composite margin to dethrone |
+| `bootstrap_reps` | 1,000 | bootstrap resamples |
+| `bootstrap_alpha` | 0.05 | two-sided CI level |
+| `king_share` | 1.0 | king's share (1.0 = winner-take-all) |
+| `runner_up_decay` | 0.5 | geometric decay of runner-up shares |
+| `max_runners_up` | 0 | paid runners-up (each must beat base) |
+| `owner_uid` | 119 | burn target and genesis-king owner |
+| `threads` | 8 | host threads (scoring) |
+| `copy_cosine` | 0.97 | delta-sketch cosine that marks a near-copy |
+| `min_delta` | 1e-4 | global relative delta below which a model is a base copy |
+| `max_attempts` | 3 | tries per epoch before it is skipped |
+| `recent_kings` | 8 | past kings used for near-copy checks |
+| `keep_epochs` | 30 | epoch summaries kept in state |
+
+| `DVSpec` field | default | meaning |
+|---|---|---|
+| `backend` | chroot | `chroot` (unpacked image rootfs) or `docker` |
+| `root` | `$NIOME_DV_ROOT` or `/opt/dv-root` | chroot rootfs |
+| `image` | `google/deepvariant:1.10.0@sha256:962e…ecbe6` | pinned image (docker backend) |
+| `batch_size` | 32 | `call_variants` batch (1,024 is OOM-killed in 1 GB) |
+| `min_len` | 30 | SV-sized candidate filter |
+| `threads` | 1 | TF intra-op threads |
+| `timeout_s` | 3,600 | per DeepVariant command |
+
+`MatchParams` and `ScoreWeights` are documented in [benchmark.md](benchmark.md).
+Changing any of them, the pinned resources, minimap2, or the DeepVariant image is a protocol change
+and must bump `PROTOCOL_VERSION` (now 3). Any spec can be overridden with `--config cfg.json`
+(e.g. `{"epoch": {"epoch_blocks": 21600, "submission_close_offset": 20400}}` for 3-day epochs), but all validators
+must use the same values.
+
+See also the [docs index](README.md).

@@ -1,0 +1,58 @@
+"""Persistent validator state (JSON, atomic writes, bounded): first-seen blocks, king, epochs, attempts."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+@dataclass
+class State:
+    path: str
+    first_seen: dict = field(default_factory=dict)     # "hotkey|commit_block" -> block
+    king: Optional[dict] = None                         # {hotkey, model, epoch, score, first_seen_block, base}
+    recent_kings: list = field(default_factory=list)    # [{hotkey, model, epoch}] newest last
+    epochs: dict = field(default_factory=dict)          # str(epoch) -> {"weights": {hotkey: w}, ...}
+    attempts: dict = field(default_factory=dict)        # str(epoch) -> failed attempts
+    last_weights_block: int = 0
+
+    @classmethod
+    def load(cls, path: str) -> "State":
+        if os.path.exists(path):
+            with open(path) as fh:
+                d = json.load(fh)
+            known = set(cls.__dataclass_fields__) - {"path"}
+            return cls(path=path, **{k: v for k, v in d.items() if k in known})
+        return cls(path=path)
+
+    def save(self):
+        d = {k: v for k, v in self.__dict__.items() if k != "path"}
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(d, fh, indent=1, default=float)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+
+    def observe(self, hotkey: str, commit_block: int) -> int:
+        key = f"{hotkey}|{commit_block}"
+        if key not in self.first_seen:
+            self.first_seen[key] = int(commit_block)
+        return self.first_seen[key]
+
+    def crown(self, king: dict, keep: int):
+        self.king = king
+        if not king.get("base") and not any(k["model"] == king["model"] for k in self.recent_kings):
+            self.recent_kings.append({"hotkey": king["hotkey"], "model": king["model"], "epoch": king["epoch"]})
+            self.recent_kings = self.recent_kings[-keep:]
+
+    def prune(self, keep_epochs: int, min_block: int):
+        if len(self.epochs) > keep_epochs:
+            for k in sorted(self.epochs, key=int)[:-keep_epochs]:
+                del self.epochs[k]
+        self.first_seen = {k: v for k, v in self.first_seen.items() if v >= min_block}
+        if self.epochs:
+            lo = min(map(int, self.epochs))
+            self.attempts = {k: v for k, v in self.attempts.items() if int(k) >= lo - 1}

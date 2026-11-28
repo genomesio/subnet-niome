@@ -1,0 +1,181 @@
+"""niome-miner: package, check, seal and commit a fine-tuned DeepVariant model.
+
+    niome-miner export-base base.npz --dv-root /opt/dv-root     # stock WGS weights to start from
+    niome-miner pack model.npz --out model.dvw [--name N]       # npz of all 378 tensors -> .dvw
+    niome-miner validate model.dvw --base base.npz              # the validator's exact checks
+    niome-miner eval model.dvw --task work/bench/bench00 --base base.npz --dv-root ...
+    niome-miner seal model.dvw --out model.env --netuid N --key-source https://val/validator_key.json
+    niome-miner submit --envelope model.env --url https://host/model.env --netuid N ...
+    niome-miner status --netuid N --wallet.hotkey H
+
+``seal`` encrypts the .dvw to every permitted validator key found in the key sources (--key-source or
+NIOME_KEY_SOURCES; each validator serves <public>/validator_key.json), bound to your hotkey, the
+epoch whose submission window is open, and the model hash. Host the envelope anywhere; the commitment
+carries only hashes and the URL. Everyone can see *that* you submitted; your weights stay private
+unless you become king, in which case validators publish them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import struct
+import sys
+
+from ..chain.base import Submission
+from ..config import CHANNEL_PERIODIC, Config
+from ..dv import bundle as B
+from ..privacy.envelope import MAGIC, seal
+from ..validator.intake import validator_keys
+from ..validator.schedule import Schedule
+
+
+def target_epoch(block: int, cfg: Config) -> int:
+    return Schedule(cfg.epoch).submission_epoch(block)
+
+
+def seal_for_chain(chain, data: bytes, hotkey: str, cfg: Config, sources=None, allow_file: bool = False):
+    m = B.load(data)
+    keys = validator_keys(chain, sources=sources, allow_file=allow_file)
+    if not keys:
+        raise SystemExit("no validator envelope keys found; set --key-source or NIOME_KEY_SOURCES")
+    epoch = target_epoch(chain.current_block(), cfg)
+    return seal(data, hotkey, epoch, m.sha256, keys), epoch, m.sha256, sorted(keys)
+
+
+def envelope_header(env: bytes) -> dict:
+    if env[:4] != MAGIC:
+        raise SystemExit("not a v2 envelope")
+    (n,) = struct.unpack(">I", env[4:8])
+    return json.loads(env[8:8 + n])
+
+
+def _chain(a):
+    if a.mock:
+        from ..chain.mock import MockChain, MockWallet
+        return MockChain(a.mock, a.netuid), MockWallet(a.wallet_hotkey)
+    import bittensor as bt
+    from ..chain.bittensor_chain import BittensorChain
+    return BittensorChain(a.netuid, a.network), bt.Wallet(name=a.wallet_name, hotkey=a.wallet_hotkey)
+
+
+def _hk(wallet):
+    return getattr(wallet, "hotkey_ss58", None) or wallet.hotkey.ss58_address
+
+
+def _rt(a, cfg):
+    from ..dv.runtime import DVRuntime
+    return DVRuntime(backend=a.dv_backend or cfg.dv.backend, root=a.dv_root or cfg.dv.root,
+                     min_len=cfg.match.sizefilt)
+
+
+def main(argv=None):
+    import hashlib
+    import os
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["export-base", "pack", "validate", "eval", "seal", "submit", "status"])
+    ap.add_argument("path", nargs="?")
+    ap.add_argument("--base")
+    ap.add_argument("--task")
+    ap.add_argument("--name", default="")
+    ap.add_argument("--out")
+    ap.add_argument("--envelope")
+    ap.add_argument("--url")
+    ap.add_argument("--dv-root")
+    ap.add_argument("--dv-backend", choices=["chroot", "docker"])
+    ap.add_argument("--netuid", type=int, default=0)
+    ap.add_argument("--network", default="finney")
+    ap.add_argument("--wallet.name", dest="wallet_name", default="default")
+    ap.add_argument("--wallet.hotkey", dest="wallet_hotkey", default="default")
+    ap.add_argument("--config")
+    ap.add_argument("--mock", help="MockChain JSON file")
+    ap.add_argument("--key-source", dest="key_sources", action="append",
+                    help="URL of a validator_key.json (or a combined key list); repeatable. "
+                         "Default: env NIOME_KEY_SOURCES (comma-separated)")
+    a = ap.parse_args(argv)
+    cfg = Config.load(a.config)
+    if a.cmd in ("export-base", "pack", "validate", "eval", "seal") and not a.path:
+        ap.error("path required")
+
+    if a.cmd == "export-base":
+        _rt(a, cfg).export_base(a.path)
+        B.base_weights(a.path)
+        print(f"base weights -> {a.path} (digest {B.SPEC['base_digest']})")
+        return 0
+    if a.cmd == "pack":
+        data = B.pack(B.load_npz_weights(a.path), name=a.name)
+        m = B.load(data, base=B.base_weights(a.base) if a.base else None)
+        out = a.out or os.path.splitext(a.path)[0] + ".dvw"
+        with open(out, "wb") as fh:
+            fh.write(data)
+        print(json.dumps({"out": out, "model_hash": m.sha256, "bytes": len(data), **m.stats}, indent=1))
+        return 0
+    if a.cmd == "validate":
+        try:
+            with open(a.path, "rb") as fh:
+                m = B.load(fh.read(), base=B.base_weights(a.base) if a.base else None)
+        except B.BundleError as e:
+            print(f"INVALID: {e}")
+            return 1
+        print(json.dumps({"model_hash": m.sha256, "file_sha256": m.file_sha256, "bytes": m.size,
+                          "manifest": m.manifest, **m.stats}, indent=1))
+        if a.base and m.stats.get("global_rel", 1) < cfg.epoch.min_delta:
+            print("WARNING: weights are (nearly) the base; validators reject this as base-copy")
+        return 0
+    if a.cmd == "eval":
+        from ..scoring.cli import score_task
+        rt = _rt(a, cfg)
+        base = B.base_weights(a.base)
+        with open(a.path, "rb") as fh:
+            m = B.load(fh.read(), base=base)
+        rt.stage_reference(cfg.paths.reference)
+        rel = rt.prepare_task(a.task, "miner_" + os.path.basename(os.path.normpath(a.task)))
+        npz = m.save_npz(os.path.join(rt.host(""), "miner_eval.npz"))
+        res = {}
+        for name, mrel in (("base", None), ("model", rt.install_weights(npz, "miner_" + m.sha256[:16]))):
+            out = os.path.join(a.task, f"eval_{name}.vcf.gz")
+            rt.call(rel, mrel, out)
+            res[name] = score_task(a.task, out, cfg).summary(cfg.weights)
+        os.remove(npz)
+        rt.remove_model("miner_" + m.sha256[:16])
+        for name, s in res.items():
+            print(f"{name:6s} composite {s['composite']:.4f}  "
+                  + "  ".join(f"{k} {float(v):.3f}" for k, v in s["components"].items()))
+        return 0
+
+    chain, wallet = _chain(a)
+    hk = _hk(wallet)
+    if a.cmd == "status":
+        for r in chain.commitments(CHANNEL_PERIODIC):
+            if r.hotkey == hk:
+                print(f"commit_block={r.commit_block} {r.plaintext}")
+        return 0
+    if a.cmd == "seal":
+        with open(a.path, "rb") as fh:
+            data = fh.read()
+        env, epoch, model, rec = seal_for_chain(chain, data, hk, cfg, sources=a.key_sources,
+                                                allow_file=bool(a.mock))
+        out = a.out or a.path + f".e{epoch}.env"
+        with open(out, "wb") as fh:
+            fh.write(env)
+        print(f"sealed for epoch {epoch} to {len(rec)} validators -> {out} "
+              f"(model {model}, envelope {hashlib.sha256(env).hexdigest()})")
+        return 0
+    if a.cmd == "submit":
+        if not (a.envelope and a.url):
+            ap.error("--envelope and --url are required")
+        with open(a.envelope, "rb") as fh:
+            env_bytes = fh.read()
+        hdr = envelope_header(env_bytes)
+        if hdr["hotkey"] != hk:
+            raise SystemExit("envelope was sealed for a different hotkey")
+        if hdr["epoch"] != target_epoch(chain.current_block(), cfg):
+            raise SystemExit("envelope targets a different epoch; re-seal")
+        sub = Submission(hdr["epoch"], hdr["model"], hashlib.sha256(env_bytes).hexdigest(), a.url)
+        chain.commit(wallet, sub.encode(), channel=CHANNEL_PERIODIC)
+        print(f"committed on channel {CHANNEL_PERIODIC}: {sub.encode()}")
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
