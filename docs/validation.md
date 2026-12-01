@@ -12,7 +12,7 @@ A miner publishes one plain channel-0 commitment per epoch. A later commitment r
 earlier one.
 
 ```
-svs3|<epoch>|<model hash>|<envelope sha256>|<envelope url>
+<COMMIT_PREFIX>|<epoch>|<model hash>|<envelope sha256>|<envelope url>[|<payment block>-<extrinsic index>]
 ```
 
 - `epoch`: ASCII digits only, the epoch whose submission window is open.
@@ -22,11 +22,28 @@ svs3|<epoch>|<model hash>|<envelope sha256>|<envelope url>
   by each validator as `<public>/validator_key.json`, `{"hotkey", "key": "svsk1|x25519|<hex>"}`;
   miners fetch them via `--key-source` / `NIOME_KEY_SOURCES`). The AAD binds the hotkey, the epoch
   and the model hash.
+- `payment` (optional; required once the fee applies): the submission-fee transfer, see A.1a.
 
 Commitments and neurons are read **as of `close − 1`** (`chain.commitments(0, block=close-1)`),
 so every validator sees the same entrants regardless of when it polls. A commitment counts for
-epoch `e` iff its commit block is in `[start(e) − (epoch_blocks − close_offset), close(e))`, i.e.
+epoch `e` iff its commit block is in `[close(e − 1), close(e))`, i.e.
 `Schedule.accepts`, and its `epoch` field is `e`. A missing commit block is never defaulted to 0.
+
+### A.1a Submission fee (`validator/fees.py`, `FeeSpec`)
+
+When `fee.address` is set (from `fee.from_epoch` on), an entry of epoch `e` is evaluated only if its
+`payment` names an extrinsic that
+
+- was included in a block inside `e`'s submission window `[close(e − 1), close(e))`, at or before the
+  commit block,
+- emitted `Balances.Transfer` event(s) to `fee.address` totalling at least `fee.amount_rao`
+  (0.2 TAO), sent by the hotkey's owner coldkey (or by the hotkey itself), and
+- is not already claimed by an earlier-committed entrant of `e` (`fee-reused`).
+
+One payment covers any number of re-commits in the window. At close it is used up: it can never back
+another epoch. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
+read error fails the epoch attempt (retried), so an RPC outage never rejects a paid miner. Miners pay
+with `niome-miner pay` (prints the reference) or `niome-miner submit --pay`.
 
 ### A.2 Intake (`validator/intake.py`)
 
@@ -74,10 +91,33 @@ A model takes about a minute: about 30 s for `call_variants` on a 24-window task
 ### B.1 Schedule (`validator/schedule.py`)
 
 ```
-epoch e:   [start(e), start(e) + epoch_blocks)        14,400 blocks = 2 days (21,600 = 3 days)
-close(e) = start(e) + submission_close_offset          10,800: commitments at/after close roll to e+1
+epoch e:   [start(e), start(e) + blocks(e))           14,400 blocks = 2 days (21,600 = 3 days)
+close(e) = start(e) + close_offset(e)                 10,800: commitments at/after close roll to e+1
 seed(e)  = close(e) + seed_delay_blocks                local task seed = H(block_hash(seed), e, protocol)
 ```
+
+A single epoch can be lengthened with `EpochSpec.extensions`, a list of
+`[epoch, extra_submission_blocks, extra_eval_blocks]`:
+
+```
+close(e) = start(e) + submission_close_offset + extra_submission(e)
+end(e)   = start(e) + epoch_blocks + extra_submission(e) + extra_eval(e)
+start(e) = genesis + e * epoch_blocks + sum over k < e of (extra_submission(k) + extra_eval(k))
+```
+
+Earlier epochs never move. An extension may target the current epoch, but it must not move a boundary
+that has already passed: extra submission blocks need `close(e)` still ahead, extra eval blocks need
+`end(e)` still ahead. Each poll the validator merges the configured extensions into the set locked in
+`state.json` (`extensions`), taking a change only if that holds; otherwise it logs a warning and keeps the
+locked value. So a later config that drops or edits an extension cannot rewrite a finished epoch. A
+state file from before this feature (only epoch 0 recorded) starts with an empty locked set, and a brand-new
+validator takes the config as is.
+
+Each epoch's window (`start/close/seed/end_block`, `epoch_blocks`, `extra_*`) is stored under
+`schedule` in `state.json` → `epochs`, `periodic/epoch_<e>.json` and `submissions/epoch_<e>.json`
+(missing for epochs evaluated before this change). `<public>/schedule.json` is rewritten each poll
+with the parameters, the locked extensions and the current/next windows. Miners pass its URL as
+`--schedule-source` (or `NIOME_SCHEDULE_SOURCE`) so they seal for the right epoch.
 
 Validators evaluate epoch `e` once `seed(e)` exists. This is the only format: the v2 realtime
 FIFO queue was removed (it is still in git history, `af9b24a`).
@@ -137,6 +177,7 @@ to a new hotkey earns nothing.
 | `weights_interval_blocks` | 360 | weight re-assert cadence |
 | `submission_close_offset` | 10,800 | commitments after this offset roll to the next epoch (12 h before the end) |
 | `seed_delay_blocks` | 10 | seed block = close + delay |
+| `extensions` | `()` | `[epoch, extra_submission_blocks, extra_eval_blocks]` per-epoch lengthening, see B.1 |
 | `margin` | 0.05 | composite margin to dethrone |
 | `bootstrap_reps` | 1,000 | bootstrap resamples |
 | `bootstrap_alpha` | 0.05 | two-sided CI level |
@@ -145,11 +186,17 @@ to a new hotkey earns nothing.
 | `max_runners_up` | 0 | paid runners-up (each must beat base) |
 | `owner_uid` | 119 | burn target and genesis-king owner |
 | `threads` | 8 | host threads (scoring) |
-| `copy_cosine` | 0.97 | delta-sketch cosine that marks a near-copy |
+| `copy_cosine` | 0.99 | delta-sketch cosine that marks a near-copy |
 | `min_delta` | 1e-4 | global relative delta below which a model is a base copy |
 | `max_attempts` | 3 | tries per epoch before it is skipped |
 | `recent_kings` | 8 | past kings used for near-copy checks |
 | `keep_epochs` | 30 | epoch summaries kept in state |
+
+| `FeeSpec` field | default | meaning |
+|---|---|---|
+| `address` | `""` | fee wallet ss58; empty disables the fee |
+| `amount_rao` | 200,000,000 | fee per hotkey per epoch (0.2 TAO) |
+| `from_epoch` | 0 | first epoch the fee is enforced |
 
 | `DVSpec` field | default | meaning |
 |---|---|---|
@@ -164,7 +211,7 @@ to a new hotkey earns nothing.
 `MatchParams` and `ScoreWeights` are documented in [benchmark.md](benchmark.md).
 Changing any of them, the pinned resources, minimap2, or the DeepVariant image is a protocol change
 and must bump `PROTOCOL_VERSION` (now 3). Any spec can be overridden with `--config cfg.json`
-(e.g. `{"epoch": {"epoch_blocks": 21600, "submission_close_offset": 20400}}` for 3-day epochs), but all validators
-must use the same values.
+(e.g. `{"epoch": {"extensions": [[1, 3600, 0]]}}` to keep epoch 1's submissions open 12 h longer, or
+`{"fee": {"address": "5...", "from_epoch": 40}}`), but all validators must use the same values.
 
 See also the [docs index](README.md).

@@ -85,9 +85,12 @@ wallet*/
 *.gzi
 
 
+/dev
 /tools
 /work
 /subnet-dashboard
 
 *.npz
 *.dvw
+
+config.json

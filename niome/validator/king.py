@@ -24,7 +24,7 @@ class Entry:
     counts: Optional[np.ndarray] = None      # (windows, strata, 6) on this task
     valid: bool = False
     status: str = "pending"                  # public, coarse: ok fetch hash decrypt no-key invalid run empty
-                                             # duplicate near-copy base-copy copy-output
+                                             # duplicate near-copy base-copy copy-output unpaid fee-reused
     error: str = ""                          # private detail, never published
     output_hash: str = ""
     score: float = 0.0

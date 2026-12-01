@@ -2,10 +2,11 @@
 
 A miner submits by publishing a plain channel-0 commitment:
 
-    svs3|<epoch>|<model hash>|<envelope sha256>|<envelope url>
+    <COMMIT_PREFIX>|<epoch>|<model hash>|<envelope sha256>|<envelope url>[|<payment block>-<extrinsic index>]
 
 The model hash is the canonical tensor digest of the .dvw (niome.dv.bundle.canonical_digest); the
-.dvw itself travels in an envelope encrypted to the validators' advertised X25519 keys
+.dvw itself travels in an envelope encrypted to the validators' advertised X25519 keys. The optional
+payment reference names the submission-fee transfer (see config.FeeSpec); it is required once fees apply.
 
 Every read takes ``block``: validators read commitments and neurons as of the epoch's close block, so
 all of them see the same set regardless of when they poll.
@@ -21,6 +22,7 @@ from ..config import CHANNEL_PERIODIC, COMMIT_PREFIX, MAX_COMMIT_BYTES
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 DIGITS = re.compile(r"^[0-9]{1,12}$")
 URL_RE = re.compile(r"^(https?|file)://[\x21-\x7e]{1,400}$")
+PAYMENT_RE = re.compile(r"^[0-9]{1,12}-[0-9]{1,6}$")
 
 
 class CommitmentError(ValueError):
@@ -39,6 +41,7 @@ class Submission:
     model_hash: str      # canonical tensor digest of the .dvw
     envelope_hash: str   # sha256 of the encrypted envelope bytes
     url: str
+    payment: Optional[str] = None   # "<block>-<extrinsic index>" of the fee transfer
     track: str = "p"
 
     def __post_init__(self):
@@ -49,6 +52,15 @@ class Submission:
             raise CommitmentError("hashes must be 64 lowercase hex chars")
         if not isinstance(self.url, str) or "|" in self.url or not URL_RE.match(self.url):
             raise CommitmentError("bad envelope url")
+        if self.payment is not None and (not isinstance(self.payment, str) or not PAYMENT_RE.match(self.payment)):
+            raise CommitmentError("bad payment reference (want <block>-<extrinsic index>)")
+
+    @property
+    def payment_ref(self) -> Optional[tuple[int, int]]:
+        if self.payment is None:
+            return None
+        b, i = self.payment.split("-")
+        return int(b), int(i)
 
     @property
     def channel(self) -> int:
@@ -56,6 +68,8 @@ class Submission:
 
     def encode(self) -> str:
         s = f"{COMMIT_PREFIX}|{self.epoch}|{self.model_hash}|{self.envelope_hash}|{self.url}"
+        if self.payment is not None:
+            s += f"|{self.payment}"
         if len(s.encode()) > MAX_COMMIT_BYTES:
             raise CommitmentError(f"commitment exceeds {MAX_COMMIT_BYTES} bytes")
         return s
@@ -65,9 +79,9 @@ class Submission:
         if not isinstance(s, str) or not s or len(s.encode("utf-8", "replace")) > MAX_COMMIT_BYTES:
             raise CommitmentError("empty or oversized commitment")
         parts = s.strip().split("|")
-        if len(parts) != 5 or parts[0] != COMMIT_PREFIX:
+        if len(parts) not in (5, 6) or parts[0] != COMMIT_PREFIX:
             raise CommitmentError("bad prefix/arity")
-        return cls(_epoch(parts[1]), parts[2], parts[3], parts[4])
+        return cls(_epoch(parts[1]), parts[2], parts[3], parts[4], parts[5] if len(parts) == 6 else None)
 
 
 @dataclass
@@ -77,6 +91,16 @@ class CommitRecord:
     commit_block: Optional[int]   # block the commitment was published at (chain-reported; None = unknown)
     plaintext: Optional[str]
     channel: int = 0
+
+
+@dataclass(frozen=True)
+class TransferRecord:
+    """One Balances.Transfer event emitted by extrinsic ``extrinsic_idx`` of ``block``."""
+    block: int
+    extrinsic_idx: int
+    sender: str
+    dest: str
+    amount_rao: int
 
 
 @dataclass
@@ -102,3 +126,6 @@ class Chain(Protocol):
     def commitments(self, channel: int = 0, block: Optional[int] = None) -> list[CommitRecord]: ...
     def commit(self, wallet, data: str, channel: int = 0) -> None: ...
     def set_weights(self, wallet, uids: list[int], weights: list[float], version_key: int = 0) -> None: ...
+    def transfers(self, block: int, extrinsic_idx: int) -> list[TransferRecord]: ...
+    def owner_of(self, hotkey: str, block: Optional[int] = None) -> Optional[str]: ...
+    def transfer(self, wallet, dest: str, amount_rao: int) -> str: ...   # returns "<block>-<index>"
