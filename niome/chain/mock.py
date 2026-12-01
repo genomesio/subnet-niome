@@ -1,7 +1,8 @@
 """File-backed mock chain for local epochs and tests.
 
 Models the parts of subtensor the subnet depends on: a block counter, block hashes, registered
-neurons (with registration block), per-channel plain commitments with full history (so reads at a
+neurons (with registration block and owner coldkey), TAO transfers (one extrinsic per transfer),
+per-channel plain commitments with full history (so reads at a
 past block see what the chain showed then) and set_weights. State lives in one JSON file so separate
 miner and validator processes can share it.
 """
@@ -15,12 +16,17 @@ from contextlib import contextmanager
 from typing import Optional
 
 from ..config import MAX_COMMIT_BYTES
-from .base import CommitRecord, Neuron
+from .base import CommitRecord, Neuron, TransferRecord
 
 
 class MockWallet:
-    def __init__(self, hotkey: str):
+    def __init__(self, hotkey: str, coldkey: Optional[str] = None):
         self.hotkey_ss58 = hotkey
+        self.coldkey_ss58 = coldkey or default_coldkey(hotkey)
+
+
+def default_coldkey(hotkey: str) -> str:
+    return f"cold:{hotkey}"
 
 
 class MockChain:
@@ -47,14 +53,15 @@ class MockChain:
         os.replace(tmp, self.path)
 
     # -- test/dev controls -------------------------------------------------
-    def register(self, hotkey: str, validator: bool = False, stake: float = 0.0) -> int:
+    def register(self, hotkey: str, validator: bool = False, stake: float = 0.0,
+                 coldkey: Optional[str] = None) -> int:
         with self._state(write=True) as st:
             for n in st["neurons"]:
                 if n["hotkey"] == hotkey:
                     return n["uid"]
             uid = len(st["neurons"])
             st["neurons"].append({"uid": uid, "hotkey": hotkey, "validator_permit": validator, "stake": stake,
-                                  "registered": st["block"]})
+                                  "registered": st["block"], "coldkey": coldkey or default_coldkey(hotkey)})
             return uid
 
     def advance(self, n: int = 1) -> int:
@@ -110,6 +117,24 @@ class MockChain:
         with self._state(write=True) as st:
             st["weights"][wallet.hotkey_ss58] = {"block": st["block"], "uids": list(map(int, uids)),
                                                  "weights": list(map(float, weights)), "version": version_key}
+
+    def transfer(self, wallet, dest: str, amount_rao: int) -> str:
+        with self._state(write=True) as st:
+            blk = st.setdefault("transfers", {}).setdefault(str(st["block"]), [])
+            idx = len(blk) + 1                      # 0 is the timestamp inherent on a real chain
+            blk.append({"idx": idx, "from": wallet.coldkey_ss58, "to": dest, "amount": int(amount_rao)})
+            return f"{st['block']}-{idx}"
+
+    def transfers(self, block: int, extrinsic_idx: int) -> list[TransferRecord]:
+        with self._state() as st:
+            return [TransferRecord(block, t["idx"], t["from"], t["to"], t["amount"])
+                    for t in st.get("transfers", {}).get(str(block), []) if t["idx"] == extrinsic_idx]
+
+    def owner_of(self, hotkey: str, block: Optional[int] = None) -> Optional[str]:
+        with self._state() as st:
+            b = st["block"] if block is None else block
+            return next((n.get("coldkey", default_coldkey(hotkey)) for n in st["neurons"]
+                         if n["hotkey"] == hotkey and n.get("registered", 0) <= b), None)
 
     def weights(self, hotkey: str):
         with self._state() as st:

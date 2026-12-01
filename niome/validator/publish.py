@@ -5,6 +5,7 @@
     <public>/periodic/epoch_<e>.json      leaderboard + decision + weights of epoch e (and latest.json)
     <public>/kings/<model hash>.dvw       weights of every model ever crowned (only kings are published)
     <public>/kings/index.json             [{epoch, hotkey, uid, model, crowned_at_block, score_pct, commitment}]
+    <public>/schedule.json                epoch parameters, locked extensions, current/next window (every poll)
 
 Non-king weights, envelopes, outputs and error details are never published. Anyone can check a published
 king by recomputing its canonical tensor digest and comparing with the miner's on-chain commitment.
@@ -31,8 +32,8 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
-def submissions_doc(epoch: int, close_block: int, entries: list[Entry]) -> dict:
-    return {"epoch": epoch, "close_block": close_block,
+def submissions_doc(epoch: int, close_block: int, entries: list[Entry], schedule: Optional[dict] = None) -> dict:
+    return {"epoch": epoch, "close_block": close_block, **({"schedule": schedule} if schedule else {}),
             "submissions": [{"hotkey": e.hotkey, "uid": e.uid, "commit_block": e.first_seen_block,
                              "model": e.model_hash, "status": e.status}
                             for e in sorted(entries, key=lambda x: (x.first_seen_block, x.hotkey))
@@ -55,6 +56,13 @@ def leaderboard(entries: list[Entry], king: Optional[Entry], base: Optional[Entr
             "duplicate_of": e.duplicate_of or None,
         })
     return rows
+
+
+def publish_schedule(public_dir: str, doc: dict) -> str:
+    """<public>/schedule.json: epoch parameters, locked extensions, current/next window (miners read it)."""
+    p = os.path.join(public_dir, "schedule.json")
+    write_json(p, doc)
+    return p
 
 
 def publish_board(public_dir: str, epoch: int, doc: dict) -> str:
