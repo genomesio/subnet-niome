@@ -5,7 +5,9 @@
     niome-miner validate model.dvw --base base.npz              # the validator's exact checks
     niome-miner eval model.dvw --task work/bench/bench00 --base base.npz --dv-root ...
     niome-miner seal model.dvw --out model.env --netuid N --key-source https://val/validator_key.json
-    niome-miner submit --envelope model.env --url https://host/model.env --netuid N ...
+    niome-miner pay --netuid N --wallet.name M                  # submission fee (0.2 TAO) for the open window
+    niome-miner submit --envelope model.env --url https://host/model.env --payment B-I --netuid N ...
+    niome-miner submit --envelope model.env --url ... --pay     # pay the fee and commit in one go
     niome-miner status --netuid N --wallet.hotkey H
 
 ``seal`` encrypts the .dvw to every permitted validator key found in the key sources (--key-source or
@@ -13,6 +15,11 @@ NIOME_KEY_SOURCES; each validator serves <public>/validator_key.json), bound to 
 epoch whose submission window is open, and the model hash. Host the envelope anywhere; the commitment
 carries only hashes and the URL. Everyone can see *that* you submitted; your weights stay private
 unless you become king, in which case validators publish them.
+
+Submission fee: each epoch, a hotkey's entry is evaluated only if its commitment references a fee
+transfer (``pay`` prints the reference, ``<block>-<extrinsic index>``) made from the hotkey's coldkey
+during that epoch's submission window. One payment covers any number of re-commits in the window
+(re-seal, re-submit with the same --payment); it is used up when the window closes.
 """
 from __future__ import annotations
 
@@ -21,7 +28,7 @@ import json
 import struct
 import sys
 
-from ..chain.base import Submission
+from ..chain.base import PAYMENT_RE, Submission
 from ..config import CHANNEL_PERIODIC, Config
 from ..dv import bundle as B
 from ..privacy.envelope import MAGIC, seal
@@ -40,6 +47,27 @@ def seal_for_chain(chain, data: bytes, hotkey: str, cfg: Config, sources=None, a
         raise SystemExit("no validator envelope keys found; set --key-source or NIOME_KEY_SOURCES")
     epoch = target_epoch(chain.current_block(), cfg)
     return seal(data, hotkey, epoch, m.sha256, keys), epoch, m.sha256, sorted(keys)
+
+
+def with_published_extensions(cfg: Config, url: str, allow_file: bool = False) -> Config:
+    """Use the epoch extensions a validator has locked (its <public>/schedule.json)."""
+    import dataclasses
+    from ..privacy.envelope import fetch
+    doc = json.loads(fetch(url, max_bytes=256 * 1024, timeout=30, allow_file=allow_file))
+    for k in ("genesis_block", "epoch_blocks", "submission_close_offset", "seed_delay_blocks"):
+        if doc.get(k) != getattr(cfg.epoch, k):
+            raise SystemExit(f"schedule source disagrees with the config on {k} ({doc.get(k)} vs "
+                             f"{getattr(cfg.epoch, k)}); update niome")
+    ext = tuple(tuple(int(x) for x in t) for t in doc.get("extensions", []))
+    return dataclasses.replace(cfg, epoch=dataclasses.replace(cfg.epoch, extensions=ext))
+
+
+def pay_fee(chain, wallet, cfg: Config) -> tuple[str, int]:
+    """Transfer the submission fee from the wallet's coldkey; returns (payment reference, epoch it backs)."""
+    if not cfg.fee.address:
+        raise SystemExit("no fee address configured (config fee.address)")
+    ref = chain.transfer(wallet, cfg.fee.address, cfg.fee.amount_rao)
+    return ref, Schedule(cfg.epoch).submission_epoch(int(ref.split("-")[0]))
 
 
 def envelope_header(env: bytes) -> dict:
@@ -72,7 +100,7 @@ def main(argv=None):
     import hashlib
     import os
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["export-base", "pack", "validate", "eval", "seal", "submit", "status"])
+    ap.add_argument("cmd", choices=["export-base", "pack", "validate", "eval", "seal", "pay", "submit", "status"])
     ap.add_argument("path", nargs="?")
     ap.add_argument("--base")
     ap.add_argument("--task")
@@ -80,6 +108,8 @@ def main(argv=None):
     ap.add_argument("--out")
     ap.add_argument("--envelope")
     ap.add_argument("--url")
+    ap.add_argument("--payment", help="fee payment reference <block>-<extrinsic index> (from `pay`)")
+    ap.add_argument("--pay", action="store_true", help="submit: pay the fee first and reference it")
     ap.add_argument("--dv-root")
     ap.add_argument("--dv-backend", choices=["chroot", "docker"])
     ap.add_argument("--netuid", type=int, default=0)
@@ -91,8 +121,13 @@ def main(argv=None):
     ap.add_argument("--key-source", dest="key_sources", action="append",
                     help="URL of a validator_key.json (or a combined key list); repeatable. "
                          "Default: env NIOME_KEY_SOURCES (comma-separated)")
+    ap.add_argument("--schedule-source", default=os.environ.get("NIOME_SCHEDULE_SOURCE", ""),
+                    help="URL of a validator's schedule.json, to pick up epoch extensions (default: env "
+                         "NIOME_SCHEDULE_SOURCE; else the config's extensions)")
     a = ap.parse_args(argv)
     cfg = Config.load(a.config)
+    if a.schedule_source and a.cmd in ("seal", "pay", "submit", "status"):
+        cfg = with_published_extensions(cfg, a.schedule_source, allow_file=bool(a.mock))
     if a.cmd in ("export-base", "pack", "validate", "eval", "seal") and not a.path:
         ap.error("path required")
 
@@ -144,10 +179,22 @@ def main(argv=None):
 
     chain, wallet = _chain(a)
     hk = _hk(wallet)
+    sched = Schedule(cfg.epoch)
     if a.cmd == "status":
+        block = chain.current_block()
+        e = sched.submission_epoch(block)
+        print(f"block {block}: submission window open for epoch {e}, closes at block {sched.close(e)} "
+              f"(~{sched.seconds_until(block, sched.close(e)) / 3600:.1f} h); epoch length {sched.blocks(e)} blocks")
+        if cfg.fee.required(e):
+            print(f"fee: {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} per epoch")
         for r in chain.commitments(CHANNEL_PERIODIC):
             if r.hotkey == hk:
                 print(f"commit_block={r.commit_block} {r.plaintext}")
+        return 0
+    if a.cmd == "pay":
+        ref, e = pay_fee(chain, wallet, cfg)
+        print(f"paid {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} for epoch {e}: payment {ref}\n"
+              f"submit with --payment {ref} (valid for any re-commit until block {sched.close(e)})")
         return 0
     if a.cmd == "seal":
         with open(a.path, "rb") as fh:
@@ -170,7 +217,22 @@ def main(argv=None):
             raise SystemExit("envelope was sealed for a different hotkey")
         if hdr["epoch"] != target_epoch(chain.current_block(), cfg):
             raise SystemExit("envelope targets a different epoch; re-seal")
-        sub = Submission(hdr["epoch"], hdr["model"], hashlib.sha256(env_bytes).hexdigest(), a.url)
+        payment = a.payment
+        if a.pay:
+            if payment:
+                ap.error("--pay and --payment are exclusive")
+            payment, _ = pay_fee(chain, wallet, cfg)
+            print(f"fee paid: payment {payment}")
+        if payment:
+            if not PAYMENT_RE.match(payment):
+                ap.error("--payment must look like <block>-<extrinsic index>")
+            pe = sched.submission_epoch(int(payment.split("-")[0]))
+            if pe != hdr["epoch"]:
+                raise SystemExit(f"payment {payment} was made for epoch {pe}, not {hdr['epoch']}; pay again")
+        elif cfg.fee.required(hdr["epoch"]):
+            raise SystemExit("this epoch requires a submission fee: run `niome-miner pay` and pass --payment, "
+                             "or use --pay")
+        sub = Submission(hdr["epoch"], hdr["model"], hashlib.sha256(env_bytes).hexdigest(), a.url, payment)
         chain.commit(wallet, sub.encode(), channel=CHANNEL_PERIODIC)
         print(f"committed on channel {CHANNEL_PERIODIC}: {sub.encode()}")
         return 0

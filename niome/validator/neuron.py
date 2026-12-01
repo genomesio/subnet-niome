@@ -20,9 +20,12 @@ from ..privacy.envelope import ValidatorKey
 from ..tasks.source import verify_resources
 from .epoch import NotReady, latest_weights, owner_hotkey, run_epoch
 from .intake import publish_key
+from .publish import publish_schedule
 from .king import to_uid_vector
-from .schedule import Schedule
+from .schedule import Schedule, adopt, dump_extensions
 from .state import State
+
+WEIGHT_VERSION = 1002
 
 
 def hotkey_of(wallet) -> str:
@@ -37,11 +40,21 @@ def weight_vector(chain, state: State, cfg: Config):
 
 def set_weights(chain, wallet, state: State, cfg: Config, log=print):
     uids, w = weight_vector(chain, state, cfg)
-    chain.set_weights(wallet, uids, w, version_key=PROTOCOL_VERSION)
+    chain.set_weights(wallet, uids, w, version_key=WEIGHT_VERSION)
     state.last_weights_block = chain.current_block()
     state.save()
     log(f"[validator] weights set at block {state.last_weights_block}: "
         + ", ".join(f"{u}:{x:.3f}" for u, x in zip(uids, w)), flush=True)
+
+
+def lock_schedule(cfg: Config, state: State, block: int, log=print) -> Schedule:
+    """Take configured epoch extensions that move no passed boundary; persist the locked set."""
+    locked = state.locked_extensions()
+    ext = adopt(cfg.epoch, locked, block, log)
+    if state.extensions is None or ext != locked:
+        state.extensions = dump_extensions(ext)
+        state.save()
+    return Schedule(cfg.epoch, ext)
 
 
 def step(chain, cfg: Config, state: State, workdir: str, public_dir: str, wallet, key: ValidatorKey,
@@ -56,11 +69,16 @@ def step(chain, cfg: Config, state: State, workdir: str, public_dir: str, wallet
         publish_key(public_dir, key, me, log)
     except Exception as ex:  # noqa: BLE001
         log(f"[validator] key advert failed: {ex}", flush=True)
-    sched = Schedule(cfg.epoch)
+    sched = lock_schedule(cfg, state, block, log)
+    try:
+        publish_schedule(public_dir, sched.doc(block))
+    except Exception as ex:  # noqa: BLE001
+        log(f"[validator] schedule publish failed: {ex}", flush=True)
     e = sched.epoch_of(block)
     target = e if block >= sched.seed_block(e) else e - 1
     changed = False
     tries = state.attempts.get(str(target), 0)
+    log(f"[validator] epoch = {e}, target = {target} at block {block}", flush=True)
     if target >= 0 and str(target) not in state.epochs and tries < cfg.epoch.max_attempts:
         try:
             log(f"[validator] epoch {target} at block {block} (attempt {tries + 1})", flush=True)

@@ -4,7 +4,7 @@ A Bittensor subnet where miners compete to **fine-tune DeepVariant** for short-r
 structural-variant (SV) calling. Models are scored on hidden, freshly generated genomes enriched for
 rare-disease loci.
 
-- **Format:** king of the hill in periodic **2–3 day epochs** (14,400 blocks = 2 days by default).
+- **Format:** king of the hill in periodic **2–3 day epochs** (14,400 blocks = 2 days by default; single epochs can be lengthened via `EpochSpec.extensions`).
   Every validator scores every entrant, plus stock DeepVariant and the defending king, on the same
   hidden task. A challenger takes the crown only if it beats the king by a 0.05 composite margin
   that holds under a paired window bootstrap. Weights are winner-take-all by default.

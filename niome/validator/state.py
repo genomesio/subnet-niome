@@ -1,4 +1,6 @@
-"""Persistent validator state (JSON, atomic writes, bounded): first-seen blocks, king, epochs, attempts."""
+"""Persistent validator state (JSON, atomic writes, bounded): first-seen blocks, king, epochs, attempts,
+and the locked epoch extensions. Older state files (no ``extensions``, epochs without ``schedule``) load
+as is: their epochs ran on the plain schedule, so the locked set starts empty."""
 from __future__ import annotations
 
 import json
@@ -16,6 +18,7 @@ class State:
     epochs: dict = field(default_factory=dict)          # str(epoch) -> {"weights": {hotkey: w}, ...}
     attempts: dict = field(default_factory=dict)        # str(epoch) -> failed attempts
     last_weights_block: int = 0
+    extensions: Optional[dict] = None                   # locked epoch extensions {"epoch": [extra_sub, extra_eval]}
 
     @classmethod
     def load(cls, path: str) -> "State":
@@ -35,6 +38,12 @@ class State:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
+
+    def locked_extensions(self) -> Optional[dict]:
+        """The extensions this validator has committed to; None only for a brand-new state (take config)."""
+        if self.extensions is not None:
+            return {int(k): (int(v[0]), int(v[1])) for k, v in self.extensions.items()}
+        return {} if (self.epochs or self.king or self.first_seen) else None
 
     def observe(self, hotkey: str, commit_block: int) -> int:
         key = f"{hotkey}|{commit_block}"

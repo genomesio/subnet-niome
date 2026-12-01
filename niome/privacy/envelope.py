@@ -279,8 +279,9 @@ def _resolve(host: str, port: int, allow_private: bool, timeout: float) -> str:
 
 def fetch_to_file(url: str, dst: str, max_bytes: int = MAX_ENVELOPE_BYTES, allow_file: bool = False,
                   timeout: float = 120, allow_private: bool = False, max_redirects: int = 5) -> str:
-    """Download to ``dst``: http(s) only (file:// in dev), no redirects, DNS resolved once and the
-    connection pinned to that vetted address (no rebinding), size cap while streaming, and a hard
+    """Download to ``dst``: http(s) only (file:// in dev), up to ``max_redirects`` redirects (each hop re-resolved and
+    vetted strictly; no HTTPS downgrade), DNS resolved once per hop and the connection pinned to that
+    vetted address (no rebinding), size cap while streaming, and a hard
     overall deadline enforced on every socket read (a slow drip cannot outlive it)."""
     import http.client
     import ssl
@@ -345,7 +346,14 @@ def fetch_to_file(url: str, dst: str, max_bytes: int = MAX_ENVELOPE_BYTES, allow
             # Resolve and validate EVERY destination.
             # _resolve must reject private/loopback/link-local
             # addresses unless allow_private=True.
-            ip = _resolve(host, port, allow_private, left())
+            # allow_private (dev/tests) only ever applies to the URL the miner committed: a redirect
+            # hop is always vetted strictly, so it can never reach loopback/private/metadata addresses.
+            try:
+                ip = _resolve(host, port, allow_private and redirects == 0, left())
+            except EnvelopeError as e:
+                if redirects:
+                    raise EnvelopeError(f"redirect target rejected: {e}") from None
+                raise
 
             # Connect directly to the vetted IP.
             sock = socket.create_connection((ip, port), timeout=min(left(), per_recv))
@@ -396,8 +404,10 @@ def fetch_to_file(url: str, dst: str, max_bytes: int = MAX_ENVELOPE_BYTES, allow
                 n = 0
                 with open(dst, "wb") as out:
                     while True:
+                        # each read is bounded by the socket's per_recv timeout (set before the request);
+                        # don't touch `sock` here: with "Connection: close" http.client has already
+                        # closed it (the response keeps its own file object), so settimeout -> EBADF.
                         left()
-                        sock.settimeout(min(left(), per_recv))
                         b = r.read1(1 << 16)
                         if not b:
                             break
@@ -423,7 +433,7 @@ def fetch_to_file(url: str, dst: str, max_bytes: int = MAX_ENVELOPE_BYTES, allow
         raise
     except Exception as e:
         _unlink(dst)
-        raise EnvelopeError(f"fetch failed: {type(e).__name__}") from None
+        raise EnvelopeError(f"fetch failed: {type(e).__name__} {e}") from None
 
 
 RETRYABLE = ("fetch failed", "deadline", "DNS timeout", "HTTP 5", "HTTP 429")
