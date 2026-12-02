@@ -18,6 +18,7 @@ from ..seeding import rng, task_seed
 from ..strata import Labeler
 from ..tasks.source import get_task
 from .evaluate import components, score_entries
+from .fees import check_fees
 from .intake import copy_checks, open_submission, submissions
 from .king import BASE_HOTKEY, Entry, decide, dedupe, hotkey_weights
 from .publish import (leaderboard, load_published_king, publish_board, publish_king, publish_submissions,
@@ -37,7 +38,8 @@ def owner_hotkey(chain, cfg: Config, block: Optional[int] = None) -> str:
 def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: ValidatorKey, me: str,
               public_dir: str, base: dict, rt: DVRuntime, labeler: Optional[Labeler] = None,
               allow_file: bool = False, log=print) -> dict:
-    sched = Schedule(cfg.epoch)
+    sched = Schedule(cfg.epoch, state.locked_extensions())
+    window = sched.info(epoch)
     close, sb = sched.close(epoch), sched.seed_block(epoch)
     if chain.current_block() < sb:
         raise NotReady(f"seed block {sb} not produced yet")
@@ -48,22 +50,26 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
 
     # 1. entrants as of close, published (hotkeys + hashes only) before scoring
     pairs = submissions(chain, epoch, close, lambda b: sched.accepts(epoch, b), state, log)
-    entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file) for e, s in pairs]
-    publish_submissions(public_dir, submissions_doc(epoch, close, entries))
+    check_fees(chain, cfg, sched, epoch, close, pairs, log)       # unpaid entries are never fetched
+    entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file)
+               if e.status == "pending" else e for e, s in pairs]
+    publish_submissions(public_dir, submissions_doc(epoch, close, entries, window))
 
     # 2. defenders: base DeepVariant always; the reigning king from its published bundle
     owner = owner_hotkey(chain, cfg, close)
-    base_e = Entry(BASE_HOTKEY, None, B.SPEC["base_digest"], -1, valid=True, status="ok", is_base=True)
+    base_e = Entry(BASE_HOTKEY, None, B.SPEC["base_digest"], -1, valid=True, status="ok", is_base=True,
+                   digest=B.SPEC["base_digest"])
     king_e = base_e
     k = state.king
     if k and not k.get("base"):
-        m = load_published_king(public_dir, k["model"], base)
+        m = load_published_king(public_dir, k["model"], base, k.get("digest"))
         king_e = Entry(k["hotkey"], None, k["model"], k.get("first_seen_block", -1), is_king=True,
                        commitment=k.get("commitment", ""))
         if m is None:
             king_e.fail("missing", "published king bundle missing or corrupt")
         else:
             king_e.npz_path = m.save_npz(os.path.join(priv, "king.npz"))
+            king_e.digest = m.sha256
             king_e.sketch, king_e.valid, king_e.status = B.delta_sketch(m.weights, base), True, "ok"
             del m
     else:
@@ -80,9 +86,9 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     for r in state.recent_kings:
         if r["model"] == king_e.model_hash:
             continue
-        m = load_published_king(public_dir, r["model"], base)
+        m = load_published_king(public_dir, r["model"], base, r.get("digest"))
         if m is not None:
-            recent.append((r["hotkey"], r["model"], B.delta_sketch(m.weights, base)))
+            recent.append((r["hotkey"], m.sha256, B.delta_sketch(m.weights, base)))
             del m
     copy_checks(entries, king_e, recent, cfg)
     dedupe(entries)
@@ -106,7 +112,8 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
                      "score": base_e.score, "first_seen_block": -1}, cfg.epoch.recent_kings)
     else:
         publish_king(public_dir, epoch, newk, block)
-        state.crown({"hotkey": newk.hotkey, "model": newk.model_hash, "epoch": epoch, "score": newk.score,
+        state.crown({"hotkey": newk.hotkey, "model": newk.model_hash, "digest": newk.digest or newk.model_hash,
+                     "epoch": epoch, "score": newk.score,
                      "first_seen_block": newk.first_seen_block, "commitment": newk.commitment,
                      "crowned_epoch": epoch if dec.dethroned else (k or {}).get("crowned_epoch", epoch)},
                     cfg.epoch.recent_kings)
@@ -116,7 +123,8 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
         if e.uid is None and not e.is_base:
             e.uid = uid_of.get(e.hotkey)
     summary = {
-        "protocol": PROTOCOL_VERSION, "epoch": epoch, "close_block": close, "seed_block": sb, "task": src,
+        "protocol": PROTOCOL_VERSION, "epoch": epoch, "close_block": close, "seed_block": sb, "schedule": window,
+        "task": src,
         "dethroned": dec.dethroned, "king": state.king, "decision": dec.stats,
         "base_score_pct": round(100 * base_e.score, 2) if base_e.valid else None,
         "leaderboard": leaderboard(entries, newk, base_e, comps),
@@ -125,7 +133,8 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     if src.get("source") == "local":
         summary["task_seed"] = seed
     publish_board(public_dir, epoch, summary)
-    state.epochs[str(epoch)] = {"weights": summary["weights"], "king": state.king, "dethroned": dec.dethroned}
+    state.epochs[str(epoch)] = {"weights": summary["weights"], "king": state.king, "dethroned": dec.dethroned,
+                                "schedule": window}
     state.attempts.pop(str(epoch), None)
     state.prune(cfg.epoch.keep_epochs, sched.start(max(0, epoch - cfg.epoch.keep_epochs)))
     state.save()

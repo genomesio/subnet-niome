@@ -32,10 +32,23 @@ Pack with `niome-miner pack model.npz --out model.dvw`, or `niome.dv.bundle.pack
 
 ## Identity: the model hash
 
-`model hash = sha256 over the sorted tensors of (name, shape, little-endian float32 bytes)`
-(`bundle.canonical_digest`). Re-zipping, renaming the manifest, or storing the same values as
-float16 or float32 cannot change identity. This is the hash committed on chain and the filename of
-a published king.
+`model hash = sha256 of the .dvw file` (`DVModel.file_sha256`). This is the hash committed on chain,
+bound into the envelope, and the filename of a published king (`kings/<hash>.npz`).
+Commit the exact file you sealed: re-packing (another name, notes or dtype) gives a different hash.
+
+A crowned king is published as an **npz of its tensors only** (`kings/<model hash>.npz`, load with
+`np.load(path, allow_pickle=False)`); the miner's `.dvw` is never published. `kings/index.json` lists
+each king's `model` (committed hash) and `digest` (tensor digest); `canonical_digest` of the npz equals
+`digest`. The npz can be used directly as a fine-tuning start or packed with `niome-miner pack`.
+
+The weights themselves are identified by the **tensor digest**: sha256 over the sorted tensors of
+(name, shape, little-endian float32 bytes) (`bundle.canonical_digest`, `DVModel.sha256`). Re-zipping,
+renaming the manifest, or storing the same values as float16 or float32 cannot change it, so duplicate
+and copy checks use it.
+
+A commitment whose model hash is anything else (e.g. a tensor digest, as committed by older miner
+tooling) is discarded with status `hash`. Kings published before npz publishing (`kings/<digest>.dvw`) are still loaded; if such a
+king keeps the crown, its npz is published alongside.
 
 ## Validation (host-side, numpy only: `bundle.load`)
 
@@ -55,10 +68,10 @@ Anything else (malformed zip, JSON recursion, shape bombs, object arrays) fails 
 
 - **base-copy:** a global relative delta below `min_delta` (1e-4) means stock DeepVariant was
   re-uploaded.
-- **duplicate:** an identical model hash. The defending king, then base, then the earliest
+- **duplicate:** identical weights (tensor digest), even in a differently packed `.dvw`. The defending king, then base, then the earliest
   first-seen commitment keeps priority.
 - **near-copy:** the cosine of (w − base) against the defending king's or a recent king's
-  (w − base) is ≥ `copy_cosine` (0.97). It is computed on a fixed seeded 1 M-coordinate sketch,
+  (w − base) is ≥ `copy_cosine` (0.99). It is computed on a fixed seeded 1 M-coordinate sketch,
   normalised per tensor. Adding noise to a published king gives a cosine of about 1.0; independent
   fine-tunes land far below.
 - **copy-output:** a VCF identical to an earlier or defending model's on the scored regions.

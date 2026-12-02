@@ -3,17 +3,23 @@
     <public>/submissions/epoch_<e>.json   who submitted for epoch e: hotkey, uid, commit block, model hash,
                                           intake status (written right after close, before scoring)
     <public>/periodic/epoch_<e>.json      leaderboard + decision + weights of epoch e (and latest.json)
-    <public>/kings/<model hash>.dvw       weights of every model ever crowned (only kings are published)
-    <public>/kings/index.json             [{epoch, hotkey, uid, model, crowned_at_block, score_pct, commitment}]
+    <public>/kings/<model hash>.npz       weights (plain tensors) of every model ever crowned; only kings are
+                                          published (kings from before npz publishing: <model hash>.dvw)
+    <public>/kings/index.json             [{epoch, hotkey, uid, model, digest, file, crowned_at_block, score_pct,
+                                            commitment}]
+    <public>/schedule.json                epoch parameters, locked extensions, current/next window (every poll)
 
 Non-king weights, envelopes, outputs and error details are never published. Anyone can check a published
-king by recomputing its canonical tensor digest and comparing with the miner's on-chain commitment.
+king: the canonical tensor digest of kings/<hash>.npz (niome.dv.bundle.canonical_digest) equals the index's
+``digest``, which validators verified against the miner's committed .dvw before scoring it.
 """
 from __future__ import annotations
 
 import json
 import os
 from typing import Optional
+
+import numpy as np
 
 from ..dv import bundle as B
 from .king import Entry
@@ -31,8 +37,8 @@ def write_json(path, obj):
     os.replace(tmp, path)
 
 
-def submissions_doc(epoch: int, close_block: int, entries: list[Entry]) -> dict:
-    return {"epoch": epoch, "close_block": close_block,
+def submissions_doc(epoch: int, close_block: int, entries: list[Entry], schedule: Optional[dict] = None) -> dict:
+    return {"epoch": epoch, "close_block": close_block, **({"schedule": schedule} if schedule else {}),
             "submissions": [{"hotkey": e.hotkey, "uid": e.uid, "commit_block": e.first_seen_block,
                              "model": e.model_hash, "status": e.status}
                             for e in sorted(entries, key=lambda x: (x.first_seen_block, x.hotkey))
@@ -57,6 +63,13 @@ def leaderboard(entries: list[Entry], king: Optional[Entry], base: Optional[Entr
     return rows
 
 
+def publish_schedule(public_dir: str, doc: dict) -> str:
+    """<public>/schedule.json: epoch parameters, locked extensions, current/next window (miners read it)."""
+    p = os.path.join(public_dir, "schedule.json")
+    write_json(p, doc)
+    return p
+
+
 def publish_board(public_dir: str, epoch: int, doc: dict) -> str:
     p = os.path.join(public_dir, "periodic", f"epoch_{epoch}.json")
     write_json(p, doc)
@@ -71,35 +84,46 @@ def publish_submissions(public_dir: str, doc: dict) -> str:
 
 
 def publish_king(public_dir: str, epoch: int, e: Entry, block: int) -> str:
-    """Pack the crowned weights as a .dvw (once per model hash) and append to the kings index."""
+    """Publish the crowned weights as kings/<model hash>.npz (once per model) and append to the kings index.
+    The npz holds the plain tensors (np.load(..., allow_pickle=False)); its canonical tensor digest is the
+    index's ``digest``."""
     kd = os.path.join(public_dir, "kings")
     os.makedirs(kd, exist_ok=True)
-    path = os.path.join(kd, e.model_hash + ".dvw")
+    digest = e.digest or e.model_hash
+    path = os.path.join(kd, e.model_hash + ".npz")
     if not os.path.exists(path):
         w = B.load_npz_weights(e.npz_path)
-        if B.canonical_digest(w) != e.model_hash:
-            raise RuntimeError("king weights do not match its model hash")
-        data = B.pack(w, name=f"king-epoch-{epoch}")
-        with open(path + ".tmp", "wb") as fh:
-            fh.write(data)
-        os.replace(path + ".tmp", path)
+        if B.canonical_digest(w) != digest:
+            raise RuntimeError("king weights do not match its tensor digest")
+        tmp = path + ".tmp.npz"
+        np.savez(tmp, **w)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
     idx_path = os.path.join(kd, "index.json")
     idx = json.load(open(idx_path)) if os.path.exists(idx_path) else []
     if not any(r["model"] == e.model_hash for r in idx):
-        idx.append({"epoch": epoch, "hotkey": e.hotkey, "uid": e.uid, "model": e.model_hash,
-                    "crowned_at_block": block, "score_pct": pct(e.score), "commitment": e.commitment or None})
+        idx.append({"epoch": epoch, "hotkey": e.hotkey, "uid": e.uid, "model": e.model_hash, "digest": digest,
+                    "file": os.path.basename(path), "crowned_at_block": block, "score_pct": pct(e.score),
+                    "commitment": e.commitment or None})
         write_json(idx_path, idx)
     return path
 
 
-def load_published_king(public_dir: str, model_hash: str, base: dict) -> Optional[B.DVModel]:
-    """The reigning king's published .dvw, verified against its hash (None if missing or tampered)."""
-    p = os.path.join(public_dir, "kings", model_hash + ".dvw")
-    if not os.path.exists(p):
-        return None
+def load_published_king(public_dir: str, model_hash: str, base: dict,
+                        digest: Optional[str] = None) -> Optional[B.DVModel]:
+    """A published king, re-validated like any submission and verified against its tensor digest (None if
+    missing or tampered). kings/<hash>.npz; kings crowned before npz publishing are kings/<hash>.dvw."""
+    want = digest or model_hash
+    p = os.path.join(public_dir, "kings", model_hash)
     try:
-        with open(p, "rb") as fh:
-            m = B.load(fh.read(), base=base)
-    except B.BundleError:
+        if os.path.exists(p + ".npz"):
+            m = B.load(B.pack(B.load_npz_weights(p + ".npz")), base=base)   # full .dvw validation
+        elif os.path.exists(p + ".dvw"):
+            with open(p + ".dvw", "rb") as fh:
+                m = B.load(fh.read(), base=base)
+            return m if model_hash in (m.file_sha256, m.sha256) else None
+        else:
+            return None
+    except (B.BundleError, OSError, ValueError):
         return None
-    return m if m.sha256 == model_hash else None
+    return m if m.sha256 == want else None
