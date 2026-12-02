@@ -8,8 +8,12 @@ state, everything is deterministic, so honest validators agree.
 
 ### A.1 Commitment and envelope
 
-A miner publishes one plain channel-0 commitment per epoch. A later commitment replaces the
-earlier one.
+Through block `9,637,000`, re-commits are allowed and the latest write in the submission window is used.
+Starting at block `9,637,001`, only the first successful write is used and later writes cannot replace
+it. In a window crossing the cutoff, the latest pre-cutoff write wins if one exists; otherwise the
+first post-cutoff write wins. `niome-miner submit` follows the same rule. Bittensor validators search
+historical last-write snapshots and read the selected write's event and extrinsic, so the RPC endpoint
+must retain historical state and event data.
 
 ```
 <COMMIT_PREFIX>|<epoch>|<model hash>|<envelope sha256>|<envelope url>[|<payment block>-<extrinsic index>]
@@ -24,10 +28,10 @@ earlier one.
   and the model hash.
 - `payment` (optional; required once the fee applies): the submission-fee transfer, see A.1a.
 
-Commitments and neurons are read **as of `close − 1`** (`chain.commitments(0, block=close-1)`),
-so every validator sees the same entrants regardless of when it polls. A commitment counts for
-epoch `e` iff its commit block is in `[close(e − 1), close(e))`, i.e.
-`Schedule.accepts`, and its `epoch` field is `e`. A missing commit block is never defaulted to 0.
+Commitments and neurons are read as of `close − 1`, so every validator sees the same entrants regardless
+of when it polls. A selected commitment counts for epoch `e` iff its commit block is in
+`[close(e − 1), close(e))`, i.e. `Schedule.accepts`, and its `epoch` field is `e`. A missing commit
+block is never defaulted to 0.
 
 ### A.1a Submission fee (`validator/fees.py`, `FeeSpec`)
 
@@ -40,8 +44,9 @@ When `fee.address` is set (from `fee.from_epoch` on), an entry of epoch `e` is e
 - was not used up by an earlier epoch (`state.spent_payments`, published as `payments.json`), and
 - is not already claimed by an earlier-committed entrant of `e` (`fee-reused` for both).
 
-One payment covers any number of re-commits. A payment is used up only when it backs an entry at an
-epoch's close: when the epoch completes, its claims are added to `state.spent_payments` (never pruned)
+The selected commitment must reference a valid payment. Legacy re-commits may reuse the same payment;
+only the selected entry can claim it. A payment is used up only when it backs an entry at an epoch's
+close: when the epoch completes, its claims are added to `state.spent_payments` (never pruned)
 and `payments.json`, and listed as `payments_used` in the epoch board. A payment that backed nothing
 (paid in epoch 1, never committed, or the commitment failed its fee checks) stays valid for later
 epochs. An epoch that fails and is retried spends nothing until it completes. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
@@ -189,6 +194,7 @@ to a new hotkey earns nothing.
 | `block_time_s` | 12.0 | block time used for countdowns |
 | `weights_interval_blocks` | 360 | weight re-assert cadence |
 | `submission_close_offset` | 10,800 | commitments after this offset roll to the next epoch (12 h before the end) |
+| `recommit_until_block` | 9,637,000 | latest write is used through this block; first write is used afterward |
 | `seed_delay_blocks` | 10 | seed block = close + delay |
 | `extensions` | `()` | `[epoch, extra_submission_blocks, extra_eval_blocks]` per-epoch lengthening, see B.1 |
 | `margin` | 0.05 | composite margin to dethrone |
