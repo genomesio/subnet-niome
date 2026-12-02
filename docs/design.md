@@ -14,11 +14,11 @@ buys three things:
 - **Shared candidates.** `make_examples` runs once per task, and each extra model costs only
   `call_variants` plus `postprocess_variants` on the SV-sized examples (about 30 s on 24 windows).
 
-The cost is a hard ceiling. DeepVariant only sees CIGAR-level indels in the pileup (roughly up to
-300 bp), so ≥ 300 bp SVs and all inversions never become candidates, and no weight can find them.
-The measured fine-tune still improves the composite by +0.088 ([benchmark.md](benchmark.md) §4),
-entirely in 50–300 bp events. Opening an allowlist of `make_examples` flags is the natural next
-protocol step.
+Stock DeepVariant only proposes CIGAR-level indels (roughly up to 300 bp), which put a hard ceiling
+on any weights. Protocol v4 lifts it without touching the model or its image format. A deterministic
+SV discovery stage (`genome/discover.py`: split reads, clipped-breakpoint assembly, depth) proposes
+candidates of every type and size, and `make_examples` imports them. The model still only genotypes
+standard pileup images ([benchmark.md](benchmark.md) §1.4).
 
 ## Epochs
 

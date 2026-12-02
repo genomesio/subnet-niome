@@ -1,12 +1,16 @@
-"""Submission fee (config.FeeSpec): an entrant of epoch e must reference a fee transfer made in e's window.
+"""Submission fee (config.FeeSpec): an evaluated entrant of epoch e must reference an unused fee payment.
 
 A payment ``<block>-<extrinsic index>`` counts for a hotkey's commitment when
-  - block lies in e's submission window [close(e-1), close(e)) and is not after the commit block,
+  - block is before e's close and not after the commit block (any earlier epoch is fine),
   - that extrinsic emitted Balances.Transfer event(s) to the fee address from the hotkey's owner coldkey
     (or the hotkey itself) totalling at least amount_rao,
-  - no earlier-committed entrant of e already claimed the same payment.
-Re-commits inside the window may keep referencing the same payment (only the latest commitment is read).
-At close the window ends, so the payment cannot back any later epoch: one fee per evaluated entry.
+  - it was not spent by an earlier evaluated epoch (state.spent_payments) and no earlier-committed
+    entrant of e already claimed it in this epoch.
+Re-commits may keep referencing the same payment (only the latest commitment is read).
+
+A payment is spent only when it backs an entry at an epoch's close (evaluation start): the claims returned
+here are recorded by run_epoch once the epoch completes. A payment that backed nothing (no commitment, or
+the commitment failed its checks) carries over to later epochs.
 
 Failing entries are marked ``unpaid`` / ``fee-reused`` and are never fetched or run. Chain read errors
 raise, so the epoch attempt is retried rather than wrongly rejecting paid miners.
@@ -20,10 +24,13 @@ from .schedule import Schedule
 
 
 def check_fees(chain, cfg: Config, sched: Schedule, epoch: int, close_block: int,
-               pairs: list[tuple[Entry, Submission]], log=print) -> None:
+               pairs: list[tuple[Entry, Submission]], spent: dict | None = None, log=print) -> dict[str, str]:
+    """Mark unpaid entries; return this epoch's claims {payment: hotkey}. ``spent``: payment -> {epoch, hotkey}
+    of earlier epochs (a record for this same epoch, from an interrupted run, is ignored)."""
     fee = cfg.fee
     if not fee.required(epoch):
-        return
+        return {}
+    spent = spent or {}
     claimed: dict[str, str] = {}
     for e, sub in sorted(pairs, key=lambda p: (p[0].first_seen_block, p[0].hotkey)):
         ref = sub.payment_ref
@@ -31,8 +38,13 @@ def check_fees(chain, cfg: Config, sched: Schedule, epoch: int, close_block: int
             e.fail("unpaid", "commitment carries no fee payment reference")
             continue
         block, idx = ref
-        if not sched.accepts(epoch, block) or block > e.first_seen_block:
-            e.fail("unpaid", f"payment block {block} is outside epoch {epoch}'s submission window")
+        if block >= close_block or block > e.first_seen_block:
+            e.fail("unpaid", f"payment block {block} is after the commitment")
+            continue
+        prev = spent.get(sub.payment)
+        if prev and int(prev.get("epoch", -1)) != epoch:
+            e.duplicate_of = prev.get("hotkey")
+            e.fail("fee-reused", f"payment {sub.payment} was already used in epoch {prev.get('epoch')}")
             continue
         if sub.payment in claimed:
             e.duplicate_of = claimed[sub.payment]
@@ -49,5 +61,5 @@ def check_fees(chain, cfg: Config, sched: Schedule, epoch: int, close_block: int
                              f"address, need {fee.amount_rao}")
             continue
         claimed[sub.payment] = e.hotkey
-    n_ok = sum(1 for e, _ in pairs if e.status == "pending")
-    log(f"[fees] epoch {epoch}: {n_ok}/{len(pairs)} entrants paid", flush=True)
+    log(f"[fees] epoch {epoch}: {len(claimed)}/{len(pairs)} entrants paid", flush=True)
+    return claimed

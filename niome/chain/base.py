@@ -1,4 +1,4 @@
-"""Chain abstraction + the on-chain formats (v3: private fine-tuned DeepVariant weights).
+"""Chain abstraction + the on-chain formats (private fine-tuned DeepVariant weights).
 
 A miner submits by publishing a plain channel-0 commitment:
 
