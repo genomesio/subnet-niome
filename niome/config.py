@@ -149,9 +149,10 @@ class EpochSpec:
 @dataclass(frozen=True)
 class FeeSpec:
     """Submission fee: a hotkey's commitment for epoch e is evaluated only if it references a TAO
-    transfer of at least ``amount_rao`` to ``address`` made inside e's submission window, from the
-    hotkey's owner coldkey (or the hotkey itself). One payment covers any number of re-commits in that
-    window; it is used up when the window closes (evaluation start) and can back only one hotkey."""
+    transfer of at least ``amount_rao`` to ``address`` from the hotkey's owner coldkey (or the hotkey
+    itself), made before the commitment. One payment covers any number of re-commits and backs one
+    hotkey; it is used up only when it backs an entry at an epoch's close (evaluation start), otherwise
+    it carries over to later epochs (validator/fees.py)."""
     address: str = "5HEpXhHdZ1wDLee2KJVNQDXqL9X9k8MDT6rQUm2pX2NCv4sn"                     # fee wallet (ss58); empty = no fee
     amount_rao: int = 200_000_000         # 0.2 TAO
     from_epoch: int = 1                   # first epoch the fee is enforced in
@@ -190,6 +191,8 @@ class Config:
         if path:
             with open(path) as fh:
                 data = json.load(fh)
+        
+        print(data, flush=True)
         for k, v in overrides.items():
             data.setdefault(k, {}).update(v)
         kw = {}
