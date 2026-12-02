@@ -16,11 +16,11 @@ epoch whose submission window is open, and the model hash. Host the envelope any
 carries only hashes and the URL. Everyone can see *that* you submitted; your weights stay private
 unless you become king, in which case validators publish them.
 
-Submission fee: each epoch, a hotkey's entry is evaluated only if its commitment references a fee
-transfer (``pay`` prints the reference, ``<block>-<extrinsic index>``) made from the hotkey's coldkey
-from the hotkey's coldkey. One payment covers any number of re-commits (re-seal, re-submit with the same
---payment). It is used up only when it backs an entry at an epoch's close; a payment that backed nothing
-(e.g. paid in epoch 1 but never committed) stays valid for later epochs.
+Submission fee: each epoch, a hotkey's entry is evaluated only if the selected commitment references a fee
+transfer (``pay`` prints the reference, ``<block>-<extrinsic index>``) made from the hotkey's coldkey.
+The ``submit`` command preserves legacy re-commits through block 9,637,000. After that block, it
+allows one commitment per hotkey per epoch. A payment is used up only when it backs an entry at an
+epoch's close; a payment that backed nothing stays valid for later epochs.
 """
 from __future__ import annotations
 
@@ -55,7 +55,8 @@ def with_published_extensions(cfg: Config, url: str, allow_file: bool = False) -
     import dataclasses
     from ..privacy.envelope import fetch
     doc = json.loads(fetch(url, max_bytes=256 * 1024, timeout=30, allow_file=allow_file))
-    for k in ("genesis_block", "epoch_blocks", "submission_close_offset", "seed_delay_blocks"):
+    for k in ("genesis_block", "epoch_blocks", "submission_close_offset", "seed_delay_blocks",
+              "recommit_until_block"):
         if doc.get(k) != getattr(cfg.epoch, k):
             raise SystemExit(f"schedule source disagrees with the config on {k} ({doc.get(k)} vs "
                              f"{getattr(cfg.epoch, k)}); update niome")
@@ -89,6 +90,20 @@ def _chain(a):
 
 def _hk(wallet):
     return getattr(wallet, "hotkey_ss58", None) or wallet.hotkey.ss58_address
+
+
+def ensure_one_submission(chain, hotkey: str, epoch: int, schedule: Schedule, current_block: int,
+                          recommit_until_block: int) -> None:
+    """After the legacy cutoff, prevent replacing a commitment within an epoch."""
+    if current_block <= recommit_until_block:
+        return
+    start_block = schedule.start(epoch) if epoch == 0 else schedule.close(epoch - 1)
+    for rec in chain.commitments_in_window(CHANNEL_PERIODIC, start_block, current_block, first=False):
+        if rec.hotkey == hotkey and rec.commit_block is not None and schedule.accepts(epoch, rec.commit_block):
+            raise SystemExit(
+                f"hotkey already committed for epoch {epoch} at block {rec.commit_block}; "
+                "only one submission per hotkey per epoch is allowed"
+            )
 
 
 def _rt(a, cfg):
@@ -218,8 +233,11 @@ def main(argv=None):
         hdr = envelope_header(env_bytes)
         if hdr["hotkey"] != hk:
             raise SystemExit("envelope was sealed for a different hotkey")
-        if hdr["epoch"] != target_epoch(chain.current_block(), cfg):
+        current_block = chain.current_block()
+        if hdr["epoch"] != target_epoch(current_block, cfg):
             raise SystemExit("envelope targets a different epoch; re-seal")
+        ensure_one_submission(chain, hk, hdr["epoch"], sched, current_block,
+                              cfg.epoch.recommit_until_block)
         payment = a.payment
         if a.pay:
             if payment:

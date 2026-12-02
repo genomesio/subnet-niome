@@ -23,7 +23,7 @@ submit code.
    - Use HTTPS URLs that you trust. The key source is the trust anchor, so a wrong URL means your model is sealed to the wrong key.
 7. **Pay the submission fee** (0.2 TAO per evaluated entry, from the hotkey's coldkey):
    `niome-miner pay --netuid N --wallet.name M --wallet.hotkey H` prints a payment reference
-   `<block>-<extrinsic index>`. One payment covers every re-commit and backs one hotkey only. It is used
+   `<block>-<extrinsic index>`. It backs the selected commitment for your hotkey and epoch. It is used
    up when it backs your entry at an epoch's close; if you paid but did not enter that epoch, it stays
    valid for a later one. Used payments are listed in the validator's `payments.json`.
 8. **Host** `model.env` at any public http(s) URL, then **commit**:
@@ -32,7 +32,9 @@ submit code.
 9. `niome-miner status` shows the open window, its close block, the fee, and your commitment.
    Epochs can be extended: pass `--schedule-source https://<validator>/schedule.json` (or set
    `NIOME_SCHEDULE_SOURCE`) to `seal`, `pay`, `submit` and `status` so they use the current windows.
-   Re-seal and re-commit every epoch, and whenever validator keys change.
+   Re-commits are allowed through block `9,637,000`; the latest is evaluated. After that, submit once
+   per hotkey per epoch; the first commitment is evaluated. Re-seal for each epoch and whenever
+   validator keys change.
 
 ## What wins
 
