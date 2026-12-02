@@ -9,8 +9,8 @@ submit code.
    training method is allowed, as long as the result keeps all 378 tensor names and shapes.
 3. **Pack:** `niome-miner pack model.npz --out model.dvw --base base.npz`
 4. **Validate** with the validator's exact checks:
-   `niome-miner validate model.dvw --base base.npz`. This prints the model hash and the delta
-   from base.
+   `niome-miner validate model.dvw --base base.npz`. This prints the model hash (sha256 of the `.dvw`),
+   the tensor digest, and the delta from base. Seal and commit this exact file: re-packing changes the hash.
 5. **Evaluate locally** against stock DeepVariant on a task you built:
    `python3 -m niome.genome.task --seed s --out work/t --windows 6`, then
    `niome-miner eval model.dvw --task work/t --base base.npz --dv-root /opt/dv-root`.
@@ -56,6 +56,7 @@ submit code.
 ## Privacy
 
 Everyone sees that your hotkey submitted, and the model hash. Only the validators you sealed to see
-the weights, and only for the epoch. Your weights become public only if you are crowned king.
+the weights, and only for the epoch. Your weights become public only if you are crowned king, as `kings/<model hash>.npz`
+(tensors only; your `.dvw` itself is never published).
 
 See also the [docs index](README.md).

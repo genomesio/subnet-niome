@@ -51,23 +51,25 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     # 1. entrants as of close, published (hotkeys + hashes only) before scoring
     pairs = submissions(chain, epoch, close, lambda b: sched.accepts(epoch, b), state, log)
     check_fees(chain, cfg, sched, epoch, close, pairs, log)       # unpaid entries are never fetched
-    entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file) if e.status == "pending"
-               else e for e, s in pairs]
+    entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file)
+               if e.status == "pending" else e for e, s in pairs]
     publish_submissions(public_dir, submissions_doc(epoch, close, entries, window))
 
     # 2. defenders: base DeepVariant always; the reigning king from its published bundle
     owner = owner_hotkey(chain, cfg, close)
-    base_e = Entry(BASE_HOTKEY, None, B.SPEC["base_digest"], -1, valid=True, status="ok", is_base=True)
+    base_e = Entry(BASE_HOTKEY, None, B.SPEC["base_digest"], -1, valid=True, status="ok", is_base=True,
+                   digest=B.SPEC["base_digest"])
     king_e = base_e
     k = state.king
     if k and not k.get("base"):
-        m = load_published_king(public_dir, k["model"], base)
+        m = load_published_king(public_dir, k["model"], base, k.get("digest"))
         king_e = Entry(k["hotkey"], None, k["model"], k.get("first_seen_block", -1), is_king=True,
                        commitment=k.get("commitment", ""))
         if m is None:
             king_e.fail("missing", "published king bundle missing or corrupt")
         else:
             king_e.npz_path = m.save_npz(os.path.join(priv, "king.npz"))
+            king_e.digest = m.sha256
             king_e.sketch, king_e.valid, king_e.status = B.delta_sketch(m.weights, base), True, "ok"
             del m
     else:
@@ -84,9 +86,9 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     for r in state.recent_kings:
         if r["model"] == king_e.model_hash:
             continue
-        m = load_published_king(public_dir, r["model"], base)
+        m = load_published_king(public_dir, r["model"], base, r.get("digest"))
         if m is not None:
-            recent.append((r["hotkey"], r["model"], B.delta_sketch(m.weights, base)))
+            recent.append((r["hotkey"], m.sha256, B.delta_sketch(m.weights, base)))
             del m
     copy_checks(entries, king_e, recent, cfg)
     dedupe(entries)
@@ -110,7 +112,8 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
                      "score": base_e.score, "first_seen_block": -1}, cfg.epoch.recent_kings)
     else:
         publish_king(public_dir, epoch, newk, block)
-        state.crown({"hotkey": newk.hotkey, "model": newk.model_hash, "epoch": epoch, "score": newk.score,
+        state.crown({"hotkey": newk.hotkey, "model": newk.model_hash, "digest": newk.digest or newk.model_hash,
+                     "epoch": epoch, "score": newk.score,
                      "first_seen_block": newk.first_seen_block, "commitment": newk.commitment,
                      "crowned_epoch": epoch if dec.dethroned else (k or {}).get("crowned_epoch", epoch)},
                     cfg.epoch.recent_kings)

@@ -54,7 +54,8 @@ class State:
     def crown(self, king: dict, keep: int):
         self.king = king
         if not king.get("base") and not any(k["model"] == king["model"] for k in self.recent_kings):
-            self.recent_kings.append({"hotkey": king["hotkey"], "model": king["model"], "epoch": king["epoch"]})
+            self.recent_kings.append({"hotkey": king["hotkey"], "model": king["model"], "epoch": king["epoch"],
+                                      "digest": king.get("digest") or king["model"]})
             self.recent_kings = self.recent_kings[-keep:]
 
     def prune(self, keep_epochs: int, min_block: int):

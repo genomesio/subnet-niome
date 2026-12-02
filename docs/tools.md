@@ -53,7 +53,7 @@ niome-validator --netuid N --wallet.name V --wallet.hotkey H \
 | `--network` | | subtensor network (default `finney`; `test` or a ws:// endpoint) |
 | `--wallet.name`, `--wallet.hotkey` | | validator wallet |
 | `--workdir` | yes | private working dir: tasks, state, envelope key |
-| `--public` | yes | public dir (submissions list, leaderboards, king `.dvw`); serve it over HTTP |
+| `--public` | yes | public dir (submissions list, leaderboards, king `.npz`); serve it over HTTP |
 | `--key` | | X25519 envelope key file (default `<workdir>/envelope.key`, mode 0600) |
 | `--config` | | JSON overrides for the protocol specs ([validation.md](validation.md)) |
 | `--dv-root` | | unpacked DeepVariant 1.10.0 rootfs (chroot backend) |

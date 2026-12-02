@@ -112,7 +112,7 @@ def main():
     print(f"alice model {alice.sha256[:16]} delta {alice.stats['global_rel']:.4f}")
 
     def submit(hk, data, epoch, keys=None, lie=False):
-        model = B.load(data).sha256 if not hk == "nan" else alice.sha256
+        model = hashlib.sha256(data).hexdigest() if not hk == "nan" else alice.file_sha256
         env = seal(data, hk, epoch, model, keys or validator_keys(chain, sources=key_sources, allow_file=True))
         p = os.path.join(envdir, f"{hk}_{epoch}.env")
         with open(p, "wb") as fh:
@@ -155,7 +155,8 @@ def main():
     subs0 = json.load(open(os.path.join(public, "submissions", "epoch_0.json")))
     leftovers = [f for root, _, fs in os.walk(a.workdir) for f in fs
                  if f.endswith(".npz") and "validator" in root] + \
-                [f for root, _, fs in os.walk(public) for f in fs if f.endswith((".npz", ".env"))]
+                [f for root, _, fs in os.walk(public) for f in fs
+                 if f.endswith(".env") or (f.endswith(".npz") and not root.endswith("kings"))]
     w = chain.weights(vk)
     checks = {
         "alice dethrones base DeepVariant": d0["dethroned"] and d0["king"]["hotkey"] == "alice",
@@ -168,9 +169,9 @@ def main():
         "alice defends epoch 1": not d1["dethroned"] and d1["king"]["hotkey"] == "alice",
         "re-perturbed copy rejected": rows1["mallory"]["status"] == "near-copy",
         "exact copy rejected": rows1["trudy"]["status"] == "duplicate",
-        "only the king is public": kings == sorted([alice.sha256 + ".dvw", "index.json"]),
-        "published king verifies": B.load(open(os.path.join(public, "kings", alice.sha256 + ".dvw"), "rb").read(),
-                                          base=base).sha256 == alice.sha256,
+        "only the king is public": kings == sorted([alice.file_sha256 + ".npz", "index.json"]),
+        "published king verifies": B.canonical_digest(B.load_npz_weights(
+            os.path.join(public, "kings", alice.file_sha256 + ".npz"))) == alice.sha256,
         "no private weights left": not leftovers,
         "weights set (alice 70%)": w is not None and abs(dict(zip(w["uids"], w["weights"]))
                                                         .get(chain.neurons()[3].uid, 0) - 0.7) < 1e-6,

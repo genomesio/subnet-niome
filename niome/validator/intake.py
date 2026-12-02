@@ -2,8 +2,9 @@
 
 commitment -> Submission -> fetch envelope to a file (pinned IP, deadline, size cap, retries)
 -> envelope sha256 == committed -> decrypt to a 0600 file (binding: hotkey, epoch, model hash)
--> .dvw validation (numpy only) -> canonical tensor digest == committed model hash
--> weights.npz (private) + delta-from-base sketch for copy checks.
+-> sha256 of the .dvw == committed model hash (anything else, e.g. a tensor digest, is discarded)
+-> .dvw validation (numpy only) -> weights.npz (private; published as the king's npz if crowned)
++ delta-from-base sketch and tensor digest for copy checks. The decrypted .dvw is deleted.
 Every step is wrapped: no malformed input can raise out of intake (C1).
 """
 from __future__ import annotations
@@ -67,6 +68,8 @@ def _open(e, sub, key, me, priv_dir, base, base_sketch, allow_file):
             return e.fail("no-key" if "recipient" in str(ex) else "decrypt", str(ex))
         finally:
             os.remove(env)
+        if sha256_file(dvw) != e.model_hash:
+            return e.fail("hash", ".dvw sha256 does not match the committed model hash")
         with open(dvw, "rb") as fh:
             data = fh.read()
         try:
@@ -74,8 +77,7 @@ def _open(e, sub, key, me, priv_dir, base, base_sketch, allow_file):
         except B.BundleError as ex:
             return e.fail("invalid", str(ex))
         del data
-        if m.sha256 != e.model_hash:
-            return e.fail("hash", "model tensors do not match the committed model hash")
+        e.digest = m.sha256
         e.delta = {k: (round(v, 6) if isinstance(v, float) else v) for k, v in m.stats.items()}
         e.sketch = B.delta_sketch(m.weights, base)
         e.npz_path = m.save_npz(os.path.join(priv_dir, tag + ".npz"))
@@ -89,13 +91,13 @@ def _open(e, sub, key, me, priv_dir, base, base_sketch, allow_file):
 
 def copy_checks(entries: list[Entry], king: Optional[Entry], recent: list[tuple[str, str, np.ndarray]],
                 cfg: Config) -> None:
-    """recent: (hotkey, model hash, sketch) of recent kings.
+    """recent: (hotkey, tensor digest, sketch) of recent kings.
     - delta from base below min_delta -> base-copy (re-submitting stock DeepVariant)
     - delta cosine >= copy_cosine vs the defending king or a recent king of another hotkey -> near-copy
     The defending king is never checked against itself; exact duplicates are handled by dedupe."""
     refs = list(recent)
     if king is not None and king.sketch is not None and not king.is_base:
-        refs.append((king.hotkey, king.model_hash, king.sketch))
+        refs.append((king.hotkey, king.digest or king.model_hash, king.sketch))
     for e in entries:
         if not e.valid or e.is_king or e.is_base:
             continue
@@ -103,7 +105,7 @@ def copy_checks(entries: list[Entry], king: Optional[Entry], recent: list[tuple[
             e.fail("base-copy", "weights are (nearly) the unmodified base")
             continue
         for hk, h, sk in refs:
-            if hk == e.hotkey or h == e.model_hash or sk is None:
+            if hk == e.hotkey or h == (e.digest or e.model_hash) or sk is None:
                 continue
             if B.sketch_cosine(e.sketch, sk) >= cfg.epoch.copy_cosine:
                 e.duplicate_of = hk
