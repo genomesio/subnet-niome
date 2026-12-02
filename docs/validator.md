@@ -32,7 +32,7 @@ Each poll it:
 
 - evaluates the newest epoch whose seed block exists, with at most 3 attempts per epoch;
 - publishes `submissions/epoch_<e>.json`, `periodic/epoch_<e>.json` and, for a new king,
-  `kings/<hash>.dvw`;
+  `kings/<hash>.npz` (weights only);
 - sets weights by hotkey, re-asserting them every 360 blocks. A failed epoch keeps the previous
   weights.
 

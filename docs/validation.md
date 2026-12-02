@@ -16,7 +16,7 @@ earlier one.
 ```
 
 - `epoch`: ASCII digits only, the epoch whose submission window is open.
-- `model hash`: the canonical tensor digest of the `.dvw` (see [model.md](model.md)).
+- `model hash`: the sha256 of the `.dvw` file (see [model.md](model.md)).
 - `envelope`: binary v2 (`privacy/envelope.py`), ChaCha20-Poly1305 in 1 MiB STREAM chunks under
   a random content key. The key is wrapped for every permitted validator's X25519 key (published
   by each validator as `<public>/validator_key.json`, `{"hotkey", "key": "svsk1|x25519|<hex>"}`;
@@ -57,9 +57,9 @@ Every step is wrapped, so malformed input from one entry cannot stall the epoch.
 | this validator is a recipient | `no-key` |
 | decrypt to a 0600 file; binding = (hotkey, epoch, model hash); truncation, trailing bytes or a reordered chunk → fail | `decrypt` |
 | `.dvw` validation ([model.md](model.md)) | `invalid` |
-| canonical digest = committed model hash | `hash` |
+| sha256(.dvw) = committed model hash | `hash` |
 | copy checks: `base-copy`, `near-copy` (delta sketch vs king and recent kings) | `base-copy`, `near-copy` |
-| dedupe: same hash (king > base > earliest first-seen) | `duplicate` |
+| dedupe: same tensor digest (king > base > earliest first-seen) | `duplicate` |
 
 The submissions list (hotkey, uid, commit block, model hash, status) is published at
 `public/submissions/epoch_<e>.json` **before** scoring. Weights are never published unless the
@@ -131,8 +131,8 @@ FIFO queue was removed (it is still in git history, `af9b24a`).
 
 - **Genesis king** = stock DeepVariant (`base:deepvariant-1.10.0-wgs`), owned by the owner uid.
 - **Base** is evaluated every epoch as a reference row (`vs_base_pct` on the leaderboard).
-- **Defending king** re-runs from its own published `.dvw` (`public/kings/<hash>.dvw`, re-verified
-  on load). If that bundle is missing or corrupt, or the king's hotkey is deregistered, the king
+- **Defending king** re-runs from its own published weights (`public/kings/<hash>.npz`, fully
+  re-validated and checked against the tensor digest on load; legacy kings: `<hash>.dvw`). If that bundle is missing or corrupt, or the king's hotkey is deregistered, the king
   is invalid. A king that also resubmits is just another challenger, and its resubmission cannot
   weaken its defence.
 - The best valid challenger (ties: the defending king first, then the earliest first-seen) takes

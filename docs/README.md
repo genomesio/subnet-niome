@@ -24,7 +24,7 @@ flowchart LR
   PP --> SC[truvari-equivalent match -> strata counts -> composite]
   SC --> K{king of the hill: margin + paired bootstrap}
   K --> W[weights by hotkey: king takes all by default]
-  K --> PUB[public: submissions list, leaderboard, king .dvw only]
+  K --> PUB[public: submissions list, leaderboard, king .npz only]
 ```
 
 ## Five-minute tour

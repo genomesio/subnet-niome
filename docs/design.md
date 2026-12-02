@@ -36,7 +36,7 @@ protocol step.
   published before scoring.
 - Weights travel sealed to validator keys and are decrypted to 0600 files in a private
   directory. They are deleted when the epoch ends.
-- Only the king's `.dvw` is published, and only after it wins.
+- Only the king's weights are published (`kings/<hash>.npz`, tensors only), and only after it wins.
 - Validators necessarily see what they score. Privacy protects models from other miners and the
   public until they are crowned, not from validators.
 
