@@ -164,11 +164,6 @@ Component keys in reports: `macro`, `rare`, `difficult`, `all` (E on all SVs), p
 `gt_concordance` (informational, not weighted). The composite lies in [0, 1] and is published as a
 percentage. Because of the macro average, a 1 kb insertion counts as much as a 100 bp deletion.
 
-Component keys in reports: `macro_f1`, `rare_f1`, `difficult_f1`, `genotype`, `f1`.
-The composite lies in [0, 1] and is published as a percentage. `f1` (F1 on `all`) is reported but
-not weighted. Because of the macro average, a 1 kb insertion counts as much as a 100 bp deletion.
-Large insertions and inversions are rare in each task, but each one moves the score a lot.
-
 ### 2.5 Paired bootstrap (`metrics.paired_bootstrap`)
 
 Two models scored on the same task are compared by resampling **windows** with replacement,

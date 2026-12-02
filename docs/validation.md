@@ -72,15 +72,19 @@ model becomes king.
 
 1. The task comes from `tasks/source.get_task`: either a local build from the seed, or the
    owner's committed task (Part B.2).
-2. Candidates are built **once** per task. Protocol v4: the task's own `private/candidates.vcf.gz`
-   (every planted SV plus hard decoys, [benchmark.md](benchmark.md) §1.5).
-   `genome/discover.py` proposed SV candidates from the public BAM and the reference only: CIGAR indels, split reads, and local assembly at clipped
-   breakpoints ([benchmark.md](benchmark.md) §1.4). `make_examples --variant_caller
-   vcf_candidate_importer` then turns them into pileup examples, with calling-mode flags and
+2. Candidates are built **once** per task. Protocol v4 (`DVSpec.candidates = "anchored"`, the
+   default) uses the task's own `private/candidates.vcf.gz`: every planted SV as an exact allele
+   plus hard decoys ([benchmark.md](benchmark.md) §1.5). `make_examples --variant_caller
+   vcf_candidate_importer` turns them into pileup examples, with calling-mode flags and
    `regions.bed`. The examples are filtered to SV-sized sites: an ALT that changes the length by
    ≥ `MatchParams.sizefilt` (30 bp), or an explicit inversion. Whole sites are kept, so
-   multi-allelic genotyping is unchanged. `DVSpec.candidates = "dv"` restores the stock caller,
-   but that is a protocol change.
+   multi-allelic genotyping is unchanged.
+
+   Two other candidate sources exist, and choosing either is a protocol change:
+   - `"discover"`: `genome/discover.py` proposes SV candidates from the public BAM and the
+     reference only (CIGAR indels, split reads, and local assembly at clipped breakpoints,
+     [benchmark.md](benchmark.md) §1.4), and `make_examples` imports them.
+   - `"dv"`: restores the stock DeepVariant caller.
 3. For each model (base, defending king, valid challengers):
    - `dvtools npz2ckpt` rebuilds DeepVariant's InceptionV3 and assigns the weights.
    - `call_variants` runs with `--batch_size 32`, `TF_USE_LEGACY_KERAS=1`,

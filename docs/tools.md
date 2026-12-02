@@ -107,7 +107,7 @@ niome-miner status --netuid N --wallet.hotkey H
 ### `niome-task`
 
 Module `niome.genome.task`. Builds a task deterministically from a seed: windows, planted SVs,
-simulated 20x reads, minimap2 2.28 alignment. Details: [benchmark.md](benchmark.md).
+simulated 10x reads, minimap2 2.28 alignment. Details: [benchmark.md](benchmark.md).
 
 | flag | required | meaning |
 |---|---|---|
@@ -153,7 +153,7 @@ Reference miner ([training.md](training.md)). Phases run in order:
 | `--save-every` | also save `model.step<N>.npz` every N training steps, for learning curves; default `0` (off) |
 | `--model` | `pack`: weights file in `--out` to pack (default `model.npz`; e.g. `model.step300.npz` → `model.step300.dvw`) |
 | `--seed` | RNG seed |
-| `--out` | output dir for `base.npz`, `model.npz`, `model.dvw` and logs (default `work/dv_ref_200_2nd_over`) |
+| `--out` | output dir for `base.npz`, `model.npz`, `model.dvw` and logs (default `work/dv_ref_200`) |
 | `--train-dir` | directory of `niome-task` training tasks (default `work/train`) |
 | `--val-tasks` | glob of prepared `work/train` tasks held out for validation loss/accuracy (never trained on) |
 | `--val-n` | tasks held out (last by name) when `--val-tasks` is not given; default 2, `0` = none. Tasks with `bench-*` seeds are always refused |

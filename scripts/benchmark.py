@@ -36,8 +36,8 @@ def main():
     ap.add_argument("bundles", nargs="*")
     ap.add_argument("--tasks", type=int, default=4)
     ap.add_argument("--windows", type=int, default=6)
-    ap.add_argument("--seed-prefix", default="train")
-    ap.add_argument("--workdir", default=os.path.join(HERE, "work", "train"))
+    ap.add_argument("--seed-prefix", default="bench")
+    ap.add_argument("--workdir", default=os.path.join(HERE, "work", "bench"))
     ap.add_argument("--dv-root", default=os.environ.get("NIOME_DV_ROOT", "/opt/dv-root"))
     ap.add_argument("--backend", default="chroot")
     ap.add_argument("--base-npz", default=os.path.join(HERE,  "base.npz"))
@@ -63,8 +63,7 @@ def main():
     report = {"models": {n: info for n, _, info in models}, "tasks": []}
     log = os.path.join(a.workdir, "dv_bench.log")
     for i in range(a.tasks):
-        # tname = f"{a.seed_prefix}{i:02d}"
-        tname = f"t{i:02d}"
+        tname = f"{a.seed_prefix}{i:02d}"
         tdir = os.path.join(a.workdir, tname)
         meta = os.path.join(tdir, "public", "task.json")
         stale = not os.path.exists(meta) or json.load(open(meta)).get("protocol") != PROTOCOL_VERSION
@@ -84,7 +83,7 @@ def main():
         tid = hashlib.sha256(open(os.path.join(tdir, "private", "candidates.vcf.gz"), "rb").read()
                              + open(os.path.join(tdir, "public", "reads.bam"), "rb").read(1 << 20)).hexdigest()[:10] \
             if os.path.exists(os.path.join(tdir, "private", "candidates.vcf.gz")) else "x"
-        rel = rt.prepare_task(tdir, f"benchcall_v{PROTOCOL_VERSION}_{tname}_{tid}", log=log, truth=truth, confident=conf)
+        rel = rt.prepare_task(tdir, f"benchcall_v{PROTOCOL_VERSION}_{tname}_{tid}", log=log)
 
         lab = Labeler.from_paths(cfg.paths, chroms=Intervals.read_bed(conf).chroms())
         trow = {"task": tname, "make_examples_s": round(t_prep, 1), "models": {}}
