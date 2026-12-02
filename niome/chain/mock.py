@@ -113,6 +113,24 @@ class MockChain:
                     out.append(CommitRecord(hk, uid[hk], seen[-1]["block"], seen[-1]["data"], channel))
             return sorted(out, key=lambda r: (r.commit_block, r.hotkey))
 
+    def commitments_in_window(self, channel: int, start_block: int, end_block: int,
+                              first: bool = True) -> list[CommitRecord]:
+        """First or latest commitment per hotkey in the inclusive block range."""
+        if start_block > end_block:
+            return []
+        with self._state() as st:
+            uid = {n["hotkey"]: n["uid"] for n in st["neurons"] if n.get("registered", 0) <= end_block}
+            out = []
+            for hk, hist in st["commitments"].get(str(channel), {}).items():
+                if hk not in uid:
+                    continue
+                matches = sorted((c for c in hist if start_block <= c["block"] <= end_block),
+                                 key=lambda c: c["block"])
+                if matches:
+                    c = matches[0] if first else matches[-1]
+                    out.append(CommitRecord(hk, uid[hk], c["block"], c["data"], channel))
+            return sorted(out, key=lambda r: (r.commit_block, r.hotkey))
+
     def set_weights(self, wallet, uids, weights, version_key: int = 0) -> None:
         with self._state(write=True) as st:
             st["weights"][wallet.hotkey_ss58] = {"block": st["block"], "uids": list(map(int, uids)),

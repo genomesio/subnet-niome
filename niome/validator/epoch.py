@@ -49,7 +49,9 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     base_sketch = B.delta_sketch(base, base)
 
     # 1. entrants as of close, published (hotkeys + hashes only) before scoring
-    pairs = submissions(chain, epoch, close, lambda b: sched.accepts(epoch, b), state, log)
+    submission_start = sched.start(epoch) if epoch == 0 else sched.close(epoch - 1)
+    pairs = submissions(chain, epoch, submission_start, close, cfg.epoch.recommit_until_block,
+                        lambda b: sched.accepts(epoch, b), state, log)
     paid = check_fees(chain, cfg, sched, epoch, close, pairs, state.spent_payments, log)   # unpaid: never fetched
     entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file)
                if e.status == "pending" else e for e, s in pairs]
