@@ -34,14 +34,17 @@ epoch `e` iff its commit block is in `[close(e − 1), close(e))`, i.e.
 When `fee.address` is set (from `fee.from_epoch` on), an entry of epoch `e` is evaluated only if its
 `payment` names an extrinsic that
 
-- was included in a block inside `e`'s submission window `[close(e − 1), close(e))`, at or before the
-  commit block,
+- was included in a block at or before the commit block (any earlier epoch counts),
 - emitted `Balances.Transfer` event(s) to `fee.address` totalling at least `fee.amount_rao`
-  (0.2 TAO), sent by the hotkey's owner coldkey (or by the hotkey itself), and
-- is not already claimed by an earlier-committed entrant of `e` (`fee-reused`).
+  (0.2 TAO), sent by the hotkey's owner coldkey (or by the hotkey itself),
+- was not used up by an earlier epoch (`state.spent_payments`, published as `payments.json`), and
+- is not already claimed by an earlier-committed entrant of `e` (`fee-reused` for both).
 
-One payment covers any number of re-commits in the window. At close it is used up: it can never back
-another epoch. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
+One payment covers any number of re-commits. A payment is used up only when it backs an entry at an
+epoch's close: when the epoch completes, its claims are added to `state.spent_payments` (never pruned)
+and `payments.json`, and listed as `payments_used` in the epoch board. A payment that backed nothing
+(paid in epoch 1, never committed, or the commitment failed its fee checks) stays valid for later
+epochs. An epoch that fails and is retried spends nothing until it completes. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
 read error fails the epoch attempt (retried), so an RPC outage never rejects a paid miner. Miners pay
 with `niome-miner pay` (prints the reference) or `niome-miner submit --pay`.
 
@@ -195,7 +198,7 @@ to a new hotkey earns nothing.
 | `FeeSpec` field | default | meaning |
 |---|---|---|
 | `address` | `""` | fee wallet ss58; empty disables the fee |
-| `amount_rao` | 200,000,000 | fee per hotkey per epoch (0.2 TAO) |
+| `amount_rao` | 200,000,000 | fee per evaluated entry (0.2 TAO) |
 | `from_epoch` | 0 | first epoch the fee is enforced |
 
 | `DVSpec` field | default | meaning |
