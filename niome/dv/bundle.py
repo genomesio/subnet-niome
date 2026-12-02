@@ -8,8 +8,10 @@ Layout (deterministic zip, stored, fixed timestamps):
 
 Validation runs host-side with numpy only. The validator rebuilds the network from DeepVariant's own
 code in the pinned image and only assigns these tensors, so a bundle cannot carry code or a graph.
-The model hash is the sha256 of the canonical tensor digest (sorted names + shapes + <f4 bytes), so
-re-zipping or float16/float32 storage of the same values cannot change identity.
+The model hash a miner commits is the sha256 of the .dvw file bytes (``DVModel.file_sha256``): exactly
+the file that was sealed, and exactly the file published if it is crowned. The canonical tensor digest
+(``DVModel.sha256``: sorted names + shapes + <f4 bytes) identifies the weights themselves, so duplicate
+detection is not fooled by re-zipping, renaming the manifest or float16/float32 storage of the same values.
 """
 from __future__ import annotations
 
@@ -60,8 +62,8 @@ def canonical_digest(weights: dict[str, np.ndarray]) -> str:
 class DVModel:
     weights: dict[str, np.ndarray]
     manifest: dict
-    sha256: str                      # canonical tensor digest == model hash
-    file_sha256: str = ""            # sha256 of the .dvw bytes
+    sha256: str                      # canonical tensor digest (weight identity, dedupe / copy checks)
+    file_sha256: str = ""            # sha256 of the .dvw bytes == the committed model hash
     size: int = 0
     stats: dict = field(default_factory=dict)
 

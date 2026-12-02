@@ -152,9 +152,9 @@ class FeeSpec:
     transfer of at least ``amount_rao`` to ``address`` made inside e's submission window, from the
     hotkey's owner coldkey (or the hotkey itself). One payment covers any number of re-commits in that
     window; it is used up when the window closes (evaluation start) and can back only one hotkey."""
-    address: str = ""                     # fee wallet (ss58); empty = no fee
+    address: str = "5HEpXhHdZ1wDLee2KJVNQDXqL9X9k8MDT6rQUm2pX2NCv4sn"                     # fee wallet (ss58); empty = no fee
     amount_rao: int = 200_000_000         # 0.2 TAO
-    from_epoch: int = 0                   # first epoch the fee is enforced in
+    from_epoch: int = 1                   # first epoch the fee is enforced in
 
     def required(self, epoch: int) -> bool:
         return bool(self.address) and epoch >= self.from_epoch

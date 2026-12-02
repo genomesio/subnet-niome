@@ -52,7 +52,7 @@ def main():
         with open(p, "rb") as fh:
             m = B.load(fh.read(), base=base)
         npz = m.save_npz(os.path.join(a.workdir, "_npz", m.sha256[:16] + ".npz"))
-        models.append((os.path.basename(p), npz, {"model_hash": m.sha256, **m.stats}))
+        models.append((os.path.basename(p), npz, {"model_hash": m.file_sha256, **m.stats}))
         del m
     del base
     import gc

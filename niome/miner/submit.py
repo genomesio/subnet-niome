@@ -46,7 +46,7 @@ def seal_for_chain(chain, data: bytes, hotkey: str, cfg: Config, sources=None, a
     if not keys:
         raise SystemExit("no validator envelope keys found; set --key-source or NIOME_KEY_SOURCES")
     epoch = target_epoch(chain.current_block(), cfg)
-    return seal(data, hotkey, epoch, m.sha256, keys), epoch, m.sha256, sorted(keys)
+    return seal(data, hotkey, epoch, m.file_sha256, keys), epoch, m.file_sha256, sorted(keys)
 
 
 def with_published_extensions(cfg: Config, url: str, allow_file: bool = False) -> Config:
@@ -142,7 +142,8 @@ def main(argv=None):
         out = a.out or os.path.splitext(a.path)[0] + ".dvw"
         with open(out, "wb") as fh:
             fh.write(data)
-        print(json.dumps({"out": out, "model_hash": m.sha256, "bytes": len(data), **m.stats}, indent=1))
+        print(json.dumps({"out": out, "model_hash": m.file_sha256, "tensor_digest": m.sha256, "bytes": len(data),
+                          **m.stats}, indent=1))
         return 0
     if a.cmd == "validate":
         try:
@@ -151,7 +152,7 @@ def main(argv=None):
         except B.BundleError as e:
             print(f"INVALID: {e}")
             return 1
-        print(json.dumps({"model_hash": m.sha256, "file_sha256": m.file_sha256, "bytes": m.size,
+        print(json.dumps({"model_hash": m.file_sha256, "tensor_digest": m.sha256, "bytes": m.size,
                           "manifest": m.manifest, **m.stats}, indent=1))
         if a.base and m.stats.get("global_rel", 1) < cfg.epoch.min_delta:
             print("WARNING: weights are (nearly) the base; validators reject this as base-copy")
