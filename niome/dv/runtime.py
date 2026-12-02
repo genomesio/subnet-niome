@@ -8,16 +8,18 @@ All files move through one exchange directory (host path <-> /svs inside the ima
 weights never become code: dvtools.py npz2ckpt rebuilds DeepVariant's own InceptionV3 from the
 trusted image and only assigns the tensors.
 
-Evaluation per task:  make_examples (stock calling flags, once) -> filter to SV-sized sites (once)
+Evaluation per task:  SV discovery -> make_examples (candidate import, once) -> filter to SV-sized sites (once)
                       -> per model: npz2ckpt -> call_variants -> postprocess_variants -> VCF.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import shutil
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,6 +44,10 @@ class DVRuntime:
     batch_size: int = 32
     min_len: int = 30                    # SV-sized candidate filter (== MatchParams.sizefilt)
     timeout_s: int = 3600
+    candidates: str = "anchored"         # anchored (v4): task candidates (truth + decoys) | discover: niome SV
+    postprocess: str = "argmax"          # argmax (v4): dvtools cvo2vcf, the model's genotype as-is | dv:
+                                         # postprocess_variants (forces ./. on AD=0 sites, resolves overlaps)
+    ref_host: str = ""                   # host reference FASTA (set by stage_reference)
 
     def __post_init__(self):
         if not self.exchange:
@@ -90,13 +96,14 @@ class DVRuntime:
         if r.returncode != 0:
             raise DVError(f"{os.path.basename(argv[0])} exited {r.returncode}" + (f" (log {log})" if log else ""))
 
-    def dvtools(self, *args: str, log: Optional[str] = None) -> None:
+    def dvtools(self, *args: str, log: Optional[str] = None, timeout: Optional[int] = None) -> None:
         dst = self.host("dvtools.py")
         if not os.path.exists(dst) or open(dst, "rb").read() != open(TOOLS, "rb").read():
             shutil.copyfile(TOOLS, dst)
-        self.run(["python3", self.ctr("dvtools.py"), *args], log=log)
+        self.run(["python3", self.ctr("dvtools.py"), *args], log=log, timeout=timeout)
 
     def stage_reference(self, fasta: str) -> None:
+        self.ref_host = fasta
         d = self.host("ref")
         os.makedirs(d, exist_ok=True)
         for ext in ("", ".fai", ".gzi"):
@@ -114,8 +121,12 @@ class DVRuntime:
     # ---- task ---------------------------------------------------------------------------------
     def prepare_task(self, task_dir: str, name: str, log: Optional[str] = None,
                      truth: Optional[str] = None, confident: Optional[str] = None) -> str:
-        """Stock calling-mode make_examples (or training mode when ``truth`` is given) on a task's
-        public reads, then keep SV-sized sites. Returns the exchange-relative task dir."""
+        """Candidates + make_examples on a task's public reads (calling mode, or training mode when
+        ``truth`` is given), then keep SV-sized sites. Returns the exchange-relative task dir.
+
+        candidates == "discover": ``genome.discover`` proposes SV candidates from the
+        reads and make_examples imports them (vcf_candidate_importer). In training mode the candidates
+        are labeled by matching them to ``truth`` (``discover.label_candidates``)."""
         rel = f"tasks/{name}"
         d = self.host(rel)
         if os.path.exists(os.path.join(d, "done.json")):
@@ -129,17 +140,46 @@ class DVRuntime:
         argv = ["/opt/deepvariant/bin/make_examples", "--ref", REF_CTR, "--reads", c("reads.bam"),
                 "--examples", c("all.tfrecord.gz"), "--regions", c("regions.bed"), "--checkpoint", BASE_MODEL,
                 "--channel_list", CHANNELS, "--task", "0"]
-        if truth:
+        t0 = time.time()
+        meta = {}
+        if self.candidates == "anchored":       # v4: truth + decoys written by the task builder
+            src = os.path.join(task_dir, "private", "candidates.vcf.gz")
+            if not os.path.exists(src):
+                raise DVError(f"{task_dir} has no private/candidates.vcf.gz (built before protocol v4: regenerate it)")
+            cand = os.path.join(d, "candidates.vcf.gz")
+            for ext in ("", ".tbi"):
+                shutil.copyfile(src + ext, cand + ext)
+            with gzip.open(cand, "rt") as fh:
+                meta["candidates"] = sum(1 for line in fh if not line.startswith("#"))
+            argv += ["--variant_caller", "vcf_candidate_importer"]
+            if truth:
+                from ..genome.discover import label_candidates
+                meta.update(label_candidates(cand, truth, confident, os.path.join(d, "truth.vcf.gz")))
+        elif self.candidates == "discover":
+            from ..genome.discover import discover_task, label_candidates
+            if not self.ref_host:
+                raise DVError("stage_reference() must run before prepare_task()")
+            cand = os.path.join(d, "candidates.vcf.gz")
+            meta["candidates"] = discover_task(os.path.join(d, "reads.bam"), self.ref_host,
+                                               os.path.join(d, "regions.bed"), cand, self.min_len)
+            argv += ["--variant_caller", "vcf_candidate_importer"]
+            if truth:
+                meta.update(label_candidates(cand, truth, confident, os.path.join(d, "truth.vcf.gz")))
+        elif self.candidates != "dv":
+            raise DVError(f"unknown candidate mode {self.candidates!r}")
+        elif truth:
             shutil.copyfile(truth, os.path.join(d, "truth.vcf.gz"))
             if os.path.exists(truth + ".tbi"):
                 shutil.copyfile(truth + ".tbi", os.path.join(d, "truth.vcf.gz.tbi"))
+        if truth:
             shutil.copyfile(confident, os.path.join(d, "confident.bed"))
             argv += ["--mode", "training", "--truth_variants", c("truth.vcf.gz"),
                      "--confident_regions", c("confident.bed")]
         else:
+            if self.candidates in ("anchored", "discover"):
+                argv += ["--proposed_variants", c("candidates.vcf.gz")]
             argv += ["--mode", "calling", "--checkpoint_json", BASE_MODEL + "/model.example_info.json",
                      "--nocall_small_model_examples", "--sample_name", "SAMPLE"]
-        t0 = time.time()
         self.run(argv, log=log)
         self.dvtools("filter", c("all.tfrecord.gz"), c("sv.tfrecord.gz"), str(self.min_len), log=log)
         for f in os.listdir(d):
@@ -149,7 +189,7 @@ class DVRuntime:
         if os.path.exists(info):
             shutil.copyfile(info, os.path.join(d, "sv.tfrecord.gz.example_info.json"))
         with open(os.path.join(d, "done.json"), "w") as fh:
-            json.dump({"seconds": round(time.time() - t0, 1)}, fh)
+            json.dump({"seconds": round(time.time() - t0, 1), **meta}, fh)
         return rel
 
     def n_examples(self, rel: str) -> int:
@@ -189,6 +229,15 @@ class DVRuntime:
             self.run(["/opt/deepvariant/bin/call_variants", "--outfile", self.ctr(f"{rel}/cv-00000-of-00001.tfrecord.gz"),
                       "--examples", self.ctr(f"{task_rel}/sv.tfrecord.gz"), "--checkpoint", ckpt,
                       "--batch_size", str(self.batch_size)], log=log)
+            if self.postprocess == "argmax":
+                import pysam
+                self.dvtools("cvo2vcf", self.ctr(f"{rel}/cv-00000-of-00001.tfrecord.gz"), REF_CTR + ".fai",
+                             self.ctr(f"{rel}/out.vcf"), log=log)
+                pysam.tabix_compress(os.path.join(d, "out.vcf"), out_vcf, force=True)
+                pysam.tabix_index(out_vcf, preset="vcf", force=True)
+                return out_vcf
+            if self.postprocess != "dv":
+                raise DVError(f"unknown postprocess mode {self.postprocess!r}")
             self.run(["/opt/deepvariant/bin/postprocess_variants", "--ref", REF_CTR,
                       "--infile", self.ctr(f"{rel}/cv@1.tfrecord.gz"), "--outfile", self.ctr(f"{rel}/out.vcf.gz"),
                       "--cpus", "1", "--checkpoint_json", BASE_MODEL + "/model.example_info.json",
@@ -204,13 +253,34 @@ class DVRuntime:
         return out_npz
 
     def finetune(self, example_rels: list[str], init_npz: str, out_npz: str, steps=200, lr=1e-4, batch=8,
-                 seed=0, train_from="mixed9", log: Optional[str] = None) -> str:
-        shutil.copyfile(init_npz, self.host("ft_init.npz"))
+                 seed=0, train_from="mixed9", val_rels: Optional[list[str]] = None,
+                 log: Optional[str] = None, save_every: int = 0) -> str:
+        """``val_rels``: held-out labeled tasks, scored during training but never trained on.
+        ``save_every`` > 0 also writes ``<out_npz stem>.step<N>.npz`` every N steps (learning curves)."""
+        overlap = set(example_rels) & set(val_rels or ())
+        if overlap:
+            raise ValueError(f"validation tasks overlap training tasks: {sorted(overlap)}")
+        tag = uuid.uuid4().hex[:12]                 # unique: several runs may share one DV root
+        init_rel, out_rel = f"ft_init_{tag}.npz", f"ft_out_{tag}.npz"
+        shutil.copyfile(init_npz, self.host(init_rel))
         ex = ",".join(self.ctr(f"{r}/sv.tfrecord.gz") for r in example_rels)
-        self.dvtools("finetune", ex, self.ctr("ft_init.npz"), self.ctr("ft_out.npz"), str(steps), str(lr), str(batch),
-                     str(self.min_len), str(seed), train_from, log=log)
-        shutil.move(self.host("ft_out.npz"), out_npz)
-        os.remove(self.host("ft_init.npz"))
+        val = ",".join(self.ctr(f"{r}/sv.tfrecord.gz") for r in (val_rels or ()))
+        try:
+            self.dvtools("finetune", ex, self.ctr(init_rel), self.ctr(out_rel), str(steps), str(lr), str(batch),
+                         str(self.min_len), str(seed), train_from, val, str(save_every), log=log,
+                         timeout=max(self.timeout_s, 7 * 24 * 3600))   # training is not a scoring step
+            shutil.move(self.host(out_rel), out_npz)
+            stem = out_rel[:-4]
+            for f in sorted(os.listdir(self.exchange)):
+                if f.startswith(stem + ".step") and f.endswith(".npz"):
+                    shutil.move(self.host(f), out_npz[:-4] + f[len(stem):])
+        finally:
+            for rel in (init_rel, out_rel):
+                if os.path.exists(self.host(rel)):
+                    os.remove(self.host(rel))
+            for f in os.listdir(self.exchange):         # checkpoints left by a failed run
+                if f.startswith(out_rel[:-4] + ".step"):
+                    os.remove(self.host(f))
         return out_npz
 
 

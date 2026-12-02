@@ -17,7 +17,7 @@
 
 ```bash
 niome-validator --netuid N --wallet.name V --wallet.hotkey H \
-    --workdir /data/svs --public /srv/svs-public --dv-root /opt/dv-root
+    --workdir /data/svs --public /srv/svs-public --dv-root /opt/dv-root --config <config.json>
 ```
 
 On first start the validator:

@@ -70,6 +70,13 @@ def publish_schedule(public_dir: str, doc: dict) -> str:
     return p
 
 
+def publish_payments(public_dir: str, spent: dict) -> str:
+    """<public>/payments.json: fee payments already used up {"<block>-<idx>": {"epoch", "hotkey"}}."""
+    p = os.path.join(public_dir, "payments.json")
+    write_json(p, {"spent": spent})
+    return p
+
+
 def publish_board(public_dir: str, epoch: int, doc: dict) -> str:
     p = os.path.join(public_dir, "periodic", f"epoch_{epoch}.json")
     write_json(p, doc)

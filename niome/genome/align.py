@@ -1,7 +1,8 @@
 """Align simulated reads and emit a coordinate-sorted GRCh38 BAM.
 
-Protocol (v3): minimap2 2.28-r1209 -ax sr against the padded evaluation windows only, lifted back to
-GRCh38 coordinates. Every validator aligns identically. Reads cannot mismap to paralogs outside the
+Protocol (v4): minimap2 2.28-r1209 -ax sr against the padded evaluation windows only, lifted back to
+GRCh38 coordinates, then deletion-spanning split reads are merged into gapped alignments
+(``splitmerge.py``) so DeepVariant can see SV-sized deletions. Every validator aligns identically. Reads cannot mismap to paralogs outside the
 windows, so difficult-region performance is optimistic (documented in docs/design.md).
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ import subprocess
 import pysam
 
 from ..config import MINIMAP2
+from .splitmerge import merge_splits
 
 
 def write_window_fasta(path, fasta: pysam.FastaFile, windows):
@@ -36,9 +38,11 @@ def _lift_sa(sa: str, lift):
     return ";".join(out) + ";"
 
 
-def align(fq1, fq2, out_bam, fasta: pysam.FastaFile, windows, workdir, threads=8, read_group="niome"):
+def align(fq1, fq2, out_bam, fasta: pysam.FastaFile, windows, workdir, threads=8, read_group="niome",
+          split_min_del: int = 50):
     """minimap2 (pinned 2.28) -ax sr against the padded window sequences only (protocol: every validator
-    aligns identically), lifted back to GRCh38 coordinates in a sorted, indexed BAM."""
+    aligns identically), lifted back to GRCh38 coordinates in a sorted, indexed BAM. ``split_min_del`` > 0
+    merges split reads spanning deletions of at least that many bp into one gapped alignment."""
     os.makedirs(workdir, exist_ok=True)
     target = os.path.join(workdir, "windows.fa")
     write_window_fasta(target, fasta, windows)
@@ -71,7 +75,13 @@ def align(fq1, fq2, out_bam, fasta: pysam.FastaFile, windows, workdir, threads=8
                              for t in d.get("tags", [])]
             dst.write(pysam.AlignedSegment.from_dict(d, dst.header))
     os.remove(sam)
-    pysam.sort("-@", str(min(threads, 4)), "-m", "128M", "-o", out_bam, unsorted)
-    pysam.index(out_bam)
+    if split_min_del > 0:
+        presorted = os.path.join(workdir, "aln.sorted.bam")
+        pysam.sort("-@", str(min(threads, 4)), "-m", "128M", "-o", presorted, unsorted)
+        merge_splits(presorted, out_bam, min_del=split_min_del)
+        os.remove(presorted)
+    else:
+        pysam.sort("-@", str(min(threads, 4)), "-m", "128M", "-o", out_bam, unsorted)
+        pysam.index(out_bam)
     os.remove(unsorted)
     return out_bam
