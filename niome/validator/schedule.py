@@ -104,6 +104,7 @@ class Schedule:
         e = self.epoch_of(block)
         return {"genesis_block": self.s.genesis_block, "epoch_blocks": self.s.epoch_blocks,
                 "submission_close_offset": self.s.submission_close_offset,
+                "recommit_until_block": self.s.recommit_until_block,
                 "seed_delay_blocks": self.s.seed_delay_blocks, "block_time_s": self.s.block_time_s,
                 "extensions": [[k, *v] for k, v in sorted(self.ext.items())], "block": block,
                 "submission_epoch": self.submission_epoch(block), "current": self.info(e),

@@ -24,11 +24,26 @@ from .king import Entry
 
 KEY_FILE = "validator_key.json"
 
-def submissions(chain, epoch: int, close_block: int, accepts, state, log=print) -> list[tuple[Entry, Submission]]:
-    """Channel-0 commitments as of close_block - 1 that target ``epoch``. accepts(commit_block) checks
-    the commit block lies inside the epoch's submission window."""
+def submissions(chain, epoch: int, start_block: int, close_block: int, recommit_until_block: int,
+                accepts, state, log=print) -> list[tuple[Entry, Submission]]:
+    """Select legacy latest writes through the cutoff and first writes afterward."""
     out = []
-    for rec in chain.commitments(CHANNEL_PERIODIC, block=close_block - 1):
+    end_block = close_block - 1
+    legacy = []
+    if start_block <= recommit_until_block:
+        legacy = chain.commitments_in_window(
+            CHANNEL_PERIODIC, start_block, min(end_block, recommit_until_block), first=False)
+    hotkeys = {rec.hotkey for rec in legacy}
+    selected = list(legacy)
+    if end_block > recommit_until_block:
+        first_block = max(start_block, recommit_until_block + 1)
+        selected.extend(
+            rec for rec in chain.commitments_in_window(
+                CHANNEL_PERIODIC, first_block, end_block, first=True)
+            if rec.hotkey not in hotkeys
+        )
+    selected.sort(key=lambda r: (r.commit_block if r.commit_block is not None else 1 << 62, r.hotkey))
+    for rec in selected:
         if rec.plaintext is None or rec.commit_block is None:
             continue
         try:
