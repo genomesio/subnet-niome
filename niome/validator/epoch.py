@@ -21,8 +21,8 @@ from .evaluate import components, score_entries
 from .fees import check_fees
 from .intake import copy_checks, open_submission, submissions
 from .king import BASE_HOTKEY, Entry, decide, dedupe, hotkey_weights
-from .publish import (leaderboard, load_published_king, publish_board, publish_king, publish_submissions,
-                      submissions_doc)
+from .publish import (leaderboard, load_published_king, publish_board, publish_king, publish_payments,
+                      publish_submissions, submissions_doc)
 from .schedule import Schedule
 from .state import State
 
@@ -50,7 +50,7 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
 
     # 1. entrants as of close, published (hotkeys + hashes only) before scoring
     pairs = submissions(chain, epoch, close, lambda b: sched.accepts(epoch, b), state, log)
-    check_fees(chain, cfg, sched, epoch, close, pairs, log)       # unpaid entries are never fetched
+    paid = check_fees(chain, cfg, sched, epoch, close, pairs, state.spent_payments, log)   # unpaid: never fetched
     entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file)
                if e.status == "pending" else e for e, s in pairs]
     publish_submissions(public_dir, submissions_doc(epoch, close, entries, window))
@@ -129,6 +129,7 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
         "base_score_pct": round(100 * base_e.score, 2) if base_e.valid else None,
         "leaderboard": leaderboard(entries, newk, base_e, comps),
         "weights": {hk: round(float(x), 6) for hk, x in hw.items()},
+        "payments_used": paid,
     }
     if src.get("source") == "local":
         summary["task_seed"] = seed
@@ -136,6 +137,8 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     state.epochs[str(epoch)] = {"weights": summary["weights"], "king": state.king, "dethroned": dec.dethroned,
                                 "schedule": window}
     state.attempts.pop(str(epoch), None)
+    state.spend(paid, epoch)                     # fee payments that backed an entry are used up
+    publish_payments(public_dir, state.spent_payments)
     state.prune(cfg.epoch.keep_epochs, sched.start(max(0, epoch - cfg.epoch.keep_epochs)))
     state.save()
 

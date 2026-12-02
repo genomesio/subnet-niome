@@ -1,4 +1,4 @@
-# Mining (v3)
+# Mining
 
 You submit **fine-tuned weights for DeepVariant 1.10.0 WGS** as a `.dvw` bundle. You don't
 submit code.
@@ -21,10 +21,11 @@ submit code.
    - `--key-source` is the URL of a validator's `validator_key.json` (served from its `--public` directory), or of a backend that serves a combined JSON list of `{"hotkey", "key"}` entries. Repeat the option for each source.
    - Only keys from hotkeys that currently hold a validator permit are used.
    - Use HTTPS URLs that you trust. The key source is the trust anchor, so a wrong URL means your model is sealed to the wrong key.
-7. **Pay the submission fee** (0.2 TAO per hotkey per epoch, from the hotkey's coldkey):
+7. **Pay the submission fee** (0.2 TAO per evaluated entry, from the hotkey's coldkey):
    `niome-miner pay --netuid N --wallet.name M --wallet.hotkey H` prints a payment reference
-   `<block>-<extrinsic index>`. One payment covers every re-commit until the window closes; at close
-   it is used up, so pay again for the next epoch. One payment backs one hotkey only.
+   `<block>-<extrinsic index>`. One payment covers every re-commit and backs one hotkey only. It is used
+   up when it backs your entry at an epoch's close; if you paid but did not enter that epoch, it stays
+   valid for a later one. Used payments are listed in the validator's `payments.json`.
 8. **Host** `model.env` at any public http(s) URL, then **commit**:
    `niome-miner submit --envelope model.env --url https://... --payment <block>-<index> --netuid N --wallet.name M --wallet.hotkey H`
    (or `--pay` instead of `--payment` to pay and commit in one step).
@@ -50,8 +51,8 @@ submit code.
 | `copy-output` | identical calls to another entry |
 | `invalid` | bad bundle, or a tensor moved more than 1.0× its base norm |
 | `fetch`, `hash`, `decrypt`, `no-key` | the envelope or commitment is wrong |
-| `unpaid` | no valid fee payment for this epoch's window (missing, too small, wrong sender/recipient, paid in another window) |
-| `fee-reused` | the payment already backs another hotkey |
+| `unpaid` | no valid fee payment (missing, too small, wrong sender/recipient, made after the commitment) |
+| `fee-reused` | the payment already backs another hotkey, or was used up in an earlier epoch |
 
 ## Privacy
 

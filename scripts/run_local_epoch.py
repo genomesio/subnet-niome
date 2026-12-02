@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full local competition (v3) on a MockChain with real DeepVariant and private fine-tuned weights.
+"""Full local competition on a MockChain with real DeepVariant and private fine-tuned weights.
 
     python3 scripts/run_local_epoch.py --workdir work/local --windows 6 --fresh \
         --model work/dv_ref/model.dvw --base-npz work/dv_ref/base.npz --dv-root /agent/dv-root

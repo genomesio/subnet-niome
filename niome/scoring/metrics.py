@@ -61,46 +61,53 @@ class EvalResult:
         return out
 
 
+def strict_counts(c: np.ndarray) -> tuple:
+    """(truth, FN, FP) with genotype-strict matching: a TP whose genotype is wrong is a FN *and* a FP."""
+    truth = c[..., TPB] + c[..., FN]
+    fn = c[..., FN] + c[..., TPB] - c[..., TPB_GT]
+    fp = c[..., FP] + c[..., TPC] - c[..., TPC_GT]
+    return truth, fn, fp
+
+
+def error_score(c: np.ndarray):
+    """v4 component: max(0, 1 - (FN + FP) / truth), genotype-strict. 0 when there is no truth."""
+    truth, fn, fp = (np.asarray(x, dtype=float) for x in strict_counts(c))
+    s = np.divide(truth - fn - fp, truth, out=np.zeros_like(truth), where=truth > 0)
+    s = np.maximum(s, 0.0)
+    return float(s) if s.ndim == 0 else s
+
+
 def composite(tot: np.ndarray, weights: ScoreWeights | None = None):
-    """tot: (n_strata, 6) summed counts -> (score in [0,1], components)."""
+    """tot: (n_strata, 6) summed counts -> (score in [0,1], components). Components are genotype-strict
+    error scores (``error_score``); ``f1`` and ``gt_concordance`` are informational, not weighted."""
     w = weights or ScoreWeights()
-    # a bin counts once it has truth or calls: false positives in a bin with no truth cost F1 = 0
-    bins = [f1(*tot[SIDX[k], :4]) for k in BIN_KEYS
+    # a bin counts once it has truth or calls: false positives in a bin with no truth score 0
+    bins = [error_score(tot[SIDX[k]]) for k in BIN_KEYS
             if tot[SIDX[k], TPB] + tot[SIDX[k], FN] + tot[SIDX[k], FP] > 0]
     a = tot[SIDX["all"]]
     comp = {
-        "macro_f1": float(np.mean(bins)) if bins else 0.0,
-        "rare_f1": f1(*tot[SIDX["rare"], :4]),
-        "difficult_f1": f1(*tot[SIDX["difficult"], :4]),
-        # genotype-aware F1: a TP only counts if its genotype is right
-        "genotype": f1(a[TPB_GT], a[FN] + a[TPB] - a[TPB_GT], a[TPC_GT], a[FP] + a[TPC] - a[TPC_GT]),
+        "macro": float(np.mean(bins)) if bins else 0.0,
+        "rare": error_score(tot[SIDX["rare"]]),
+        "difficult": error_score(tot[SIDX["difficult"]]),
+        "all": error_score(a),
         "f1": f1(*a[:4]),
+        "gt_concordance": float(a[TPB_GT] / a[TPB]) if a[TPB] else 0.0,
     }
-    score = (w.macro_f1 * comp["macro_f1"] + w.rare_f1 * comp["rare_f1"]
-             + w.difficult_f1 * comp["difficult_f1"] + w.genotype * comp["genotype"])
+    score = w.macro * comp["macro"] + w.rare * comp["rare"] + w.difficult * comp["difficult"]
     return float(score), comp
 
 
 def composite_batch(tots: np.ndarray, weights: ScoreWeights | None = None) -> np.ndarray:
     """Vectorised composite for (R, n_strata, 6) resampled totals."""
     w = weights or ScoreWeights()
-
-    def vf1(tpb, fn, tpc, fp):
-        rec = np.divide(tpb, tpb + fn, out=np.zeros_like(tpb, dtype=float), where=(tpb + fn) > 0)
-        prec = np.divide(tpc, tpc + fp, out=np.zeros_like(tpc, dtype=float), where=(tpc + fp) > 0)
-        s = prec + rec
-        return np.divide(2 * prec * rec, s, out=np.zeros_like(s), where=s > 0)
-
     t = tots.astype(float)
     bidx = [SIDX[k] for k in BIN_KEYS]
-    bf1 = vf1(*(t[:, bidx, j] for j in range(4)))
+    be = error_score(t[:, bidx])
     present = (t[:, bidx, TPB] + t[:, bidx, FN] + t[:, bidx, FP]) > 0
-    macro = np.divide((bf1 * present).sum(1), present.sum(1), out=np.zeros(len(t)), where=present.sum(1) > 0)
-    rare = vf1(*(t[:, SIDX["rare"], j] for j in range(4)))
-    diff = vf1(*(t[:, SIDX["difficult"], j] for j in range(4)))
-    a = t[:, SIDX["all"]]
-    gt = vf1(a[:, TPB_GT], a[:, FN] + a[:, TPB] - a[:, TPB_GT], a[:, TPC_GT], a[:, FP] + a[:, TPC] - a[:, TPC_GT])
-    return w.macro_f1 * macro + w.rare_f1 * rare + w.difficult_f1 * diff + w.genotype * gt
+    macro = np.divide((be * present).sum(1), present.sum(1), out=np.zeros(len(t)), where=present.sum(1) > 0)
+    rare = error_score(t[:, SIDX["rare"]])
+    diff = error_score(t[:, SIDX["difficult"]])
+    return w.macro * macro + w.rare * rare + w.difficult * diff
 
 
 def paired_bootstrap(a: np.ndarray, b: np.ndarray, reps: int, rng: np.random.Generator,

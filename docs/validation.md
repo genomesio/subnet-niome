@@ -34,14 +34,17 @@ epoch `e` iff its commit block is in `[close(e − 1), close(e))`, i.e.
 When `fee.address` is set (from `fee.from_epoch` on), an entry of epoch `e` is evaluated only if its
 `payment` names an extrinsic that
 
-- was included in a block inside `e`'s submission window `[close(e − 1), close(e))`, at or before the
-  commit block,
+- was included in a block at or before the commit block (any earlier epoch counts),
 - emitted `Balances.Transfer` event(s) to `fee.address` totalling at least `fee.amount_rao`
-  (0.2 TAO), sent by the hotkey's owner coldkey (or by the hotkey itself), and
-- is not already claimed by an earlier-committed entrant of `e` (`fee-reused`).
+  (0.2 TAO), sent by the hotkey's owner coldkey (or by the hotkey itself),
+- was not used up by an earlier epoch (`state.spent_payments`, published as `payments.json`), and
+- is not already claimed by an earlier-committed entrant of `e` (`fee-reused` for both).
 
-One payment covers any number of re-commits in the window. At close it is used up: it can never back
-another epoch. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
+One payment covers any number of re-commits. A payment is used up only when it backs an entry at an
+epoch's close: when the epoch completes, its claims are added to `state.spent_payments` (never pruned)
+and `payments.json`, and listed as `payments_used` in the epoch board. A payment that backed nothing
+(paid in epoch 1, never committed, or the commitment failed its fee checks) stays valid for later
+epochs. An epoch that fails and is retried spends nothing until it completes. Entries that fail are marked `unpaid` / `fee-reused` and are never fetched. A chain
 read error fails the epoch attempt (retried), so an RPC outage never rejects a paid miner. Miners pay
 with `niome-miner pay` (prints the reference) or `niome-miner submit --pay`.
 
@@ -67,11 +70,21 @@ model becomes king.
 
 ### A.3 Evaluation (`validator/evaluate.py`, `dv/runtime.py`)
 
-1. The task comes from `tasks/source.get_task`: a local build from the public seed (Part B.2).
-2. `make_examples` runs **once** with stock calling-mode flags on the public BAM and
-   `regions.bed`, and the examples are filtered to SV-sized sites: an ALT with a length
-   difference ≥ `MatchParams.sizefilt` (30 bp). Whole sites are kept, so multi-allelic
-   genotyping is unchanged.
+1. The task comes from `tasks/source.get_task`: either a local build from the seed, or the
+   owner's committed task (Part B.2).
+2. Candidates are built **once** per task. Protocol v4 (`DVSpec.candidates = "anchored"`, the
+   default) uses the task's own `private/candidates.vcf.gz`: every planted SV as an exact allele
+   plus hard decoys ([benchmark.md](benchmark.md) §1.5). `make_examples --variant_caller
+   vcf_candidate_importer` turns them into pileup examples, with calling-mode flags and
+   `regions.bed`. The examples are filtered to SV-sized sites: an ALT that changes the length by
+   ≥ `MatchParams.sizefilt` (30 bp), or an explicit inversion. Whole sites are kept, so
+   multi-allelic genotyping is unchanged.
+
+   Two other candidate sources exist, and choosing either is a protocol change:
+   - `"discover"`: `genome/discover.py` proposes SV candidates from the public BAM and the
+     reference only (CIGAR indels, split reads, and local assembly at clipped breakpoints,
+     [benchmark.md](benchmark.md) §1.4), and `make_examples` imports them.
+   - `"dv"`: restores the stock DeepVariant caller.
 3. For each model (base, defending king, valid challengers):
    - `dvtools npz2ckpt` rebuilds DeepVariant's InceptionV3 and assigns the weights.
    - `call_variants` runs with `--batch_size 32`, `TF_USE_LEGACY_KERAS=1`,
@@ -195,7 +208,7 @@ to a new hotkey earns nothing.
 | `FeeSpec` field | default | meaning |
 |---|---|---|
 | `address` | `""` | fee wallet ss58; empty disables the fee |
-| `amount_rao` | 200,000,000 | fee per hotkey per epoch (0.2 TAO) |
+| `amount_rao` | 200,000,000 | fee per evaluated entry (0.2 TAO) |
 | `from_epoch` | 0 | first epoch the fee is enforced |
 
 | `DVSpec` field | default | meaning |
@@ -205,6 +218,8 @@ to a new hotkey earns nothing.
 | `image` | `google/deepvariant:1.10.0@sha256:962e…ecbe6` | pinned image (docker backend) |
 | `batch_size` | 32 | `call_variants` batch (1,024 is OOM-killed in 1 GB) |
 | `min_len` | 30 | SV-sized candidate filter |
+| `candidates` | `anchored` | candidate source: `anchored` (v4: the task's truth + decoy candidates), `discover` (`genome/discover.py`, imported into `make_examples`) or `dv` (stock caller) |
+| `postprocess` | `argmax` | v4: each candidate's genotype is the model's most likely one, written by `dvtools cvo2vcf`; `dv` runs `postprocess_variants`, which forces `./.` wherever DeepVariant counted no reads for the allele (AD = 0, e.g. long insertions) whatever the model predicts |
 | `threads` | 1 | TF intra-op threads |
 | `timeout_s` | 3,600 | per DeepVariant command |
 

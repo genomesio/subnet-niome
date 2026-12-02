@@ -64,35 +64,44 @@ class TaskSpec:
     chroms: tuple = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
     # window anchor mix: ClinVar SV loci / Mendelian gene bodies / uniform random
     anchor_mix: tuple = (("clinvar", 0.4), ("mendelian", 0.4), ("random", 0.2))
-    svs_per_window: tuple = (5, 8)
-    min_sv_gap: int = 1_500            # minimum spacing between planted SV footprints
-    sv_types: tuple = (("DEL", 0.40), ("INS", 0.30), ("DUP", 0.15), ("INV", 0.10), ("TRX", 0.05))
+    svs_per_window: tuple = (6, 10)    # v4 (was 5-8)
+    min_sv_gap: int = 800              # minimum spacing between planted SV footprints (v4; was 1500)
+    sv_types: tuple = (("DEL", 0.35), ("INS", 0.30), ("DUP", 0.15), ("INV", 0.10), ("TRX", 0.10))  # v4: TRX 0.05->0.10
     # TRX = tandem-repeat expansion (an INS that copies the local motif); scored as INS
     size_min: int = 50
     size_max: int = 20_000
-    size_log_skew: float = 1.6         # >1 skews the log-uniform draw towards small events
+    size_log_skew: float = 1.3         # >1 skews the log-uniform draw towards small events (v4; was 1.6)
     inv_size_min: int = 300
     clinvar_frac: float = 0.35         # fraction of SVs whose size/type is drawn from a nearby ClinVar record
-    het_frac: float = 0.6
+    het_frac: float = 0.75             # heterozygous SVs carry half the read evidence
     # read simulation
-    coverage: float = 30.0
+    coverage: float = 10.0             # v4: 10x (earlier 30x) so genotypes and weak SVs are not trivial
     read_len: int = 150
     insert_mean: int = 400
-    insert_sd: int = 50
+    insert_sd: int = 80                # v4 (was 50)
     err_start: float = 0.001
-    err_end: float = 0.01
+    err_end: float = 0.015             # v4 (was 0.01)
     indel_err_frac: float = 0.05
     snv_rate: float = 1e-3
     indel_rate: float = 1e-4
     # alignment
     align_threads: int = 8
+    split_merge_min_del: int = 50      # merge split reads spanning deletions >= this (0 = off)
+    # v4 candidates (genome/decoys.py): every planted SV as an exact allele, plus hard decoys the
+    # model must reject from read evidence alone. Decoys never match a truth SV (size or distance).
+    decoy_phantom_ratio: float = 3.0   # phantom SVs per real SV: planter draws never applied to the reads
+    decoy_near_ratio: float = 3.0      # near-miss decoys per real SV (same type, wrong size); 3.0 = three each
+    decoy_gap: int = 1_000             # phantoms keep this far from every real SV footprint (> refdist)
+    decoy_shift: tuple = (1, 40)       # near-miss breakpoint offset range (bp), either side
+    decoy_size_lo: tuple = (0.55, 0.68)  # near-miss size factor ranges (must stay < pctsize or > 1/pctsize)
+    decoy_size_hi: tuple = (1.47, 1.8)
 
 
 @dataclass(frozen=True)
 class MatchParams:
     """truvari-bench-compatible matching (pctseq=0: breakpoint + size only)."""
     refdist: int = 500
-    pctsize: float = 0.7
+    pctsize: float = 0.9               # v4: a call must get the size within 10% (was 0.7)
     pctovl: float = 0.0
     sizemin: int = 50
     sizefilt: int = 30
@@ -103,10 +112,11 @@ class MatchParams:
 
 @dataclass(frozen=True)
 class ScoreWeights:
-    macro_f1: float = 0.40       # mean of per-(type x size-bin) F1
-    rare_f1: float = 0.30        # F1 on SVs overlapping Mendelian genes / ClinVar-derived
-    difficult_f1: float = 0.15   # F1 inside GIAB difficult regions
-    genotype: float = 0.15       # genotype concordance among TPs
+    """v4: every component is a genotype-strict error rate, 1 - (FN + FP) / truth clamped at 0 (a match
+    with the wrong genotype is both a FN and a FP), so each mistake costs 1/truth of the component."""
+    macro: float = 0.55          # mean over (type x size-bin) strata
+    rare: float = 0.30           # SVs overlapping Mendelian genes / ClinVar-derived
+    difficult: float = 0.15      # SVs inside GIAB difficult regions
 
     def as_dict(self):
         return dataclasses.asdict(self)
@@ -149,9 +159,10 @@ class EpochSpec:
 @dataclass(frozen=True)
 class FeeSpec:
     """Submission fee: a hotkey's commitment for epoch e is evaluated only if it references a TAO
-    transfer of at least ``amount_rao`` to ``address`` made inside e's submission window, from the
-    hotkey's owner coldkey (or the hotkey itself). One payment covers any number of re-commits in that
-    window; it is used up when the window closes (evaluation start) and can back only one hotkey."""
+    transfer of at least ``amount_rao`` to ``address`` from the hotkey's owner coldkey (or the hotkey
+    itself), made before the commitment. One payment covers any number of re-commits and backs one
+    hotkey; it is used up only when it backs an entry at an epoch's close (evaluation start), otherwise
+    it carries over to later epochs (validator/fees.py)."""
     address: str = "5HEpXhHdZ1wDLee2KJVNQDXqL9X9k8MDT6rQUm2pX2NCv4sn"                     # fee wallet (ss58); empty = no fee
     amount_rao: int = 200_000_000         # 0.2 TAO
     from_epoch: int = 1                   # first epoch the fee is enforced in
@@ -169,6 +180,8 @@ class DVSpec:
                   "962e5a83b1d76aae6990625d47102785f791603f2138aa1fa9aa4fb6a2eecbe6")
     batch_size: int = 32
     min_len: int = 30                     # SV-sized candidate filter (== MatchParams.sizefilt)
+    candidates: str = "anchored"          # anchored (v4): the task's private/candidates.vcf.gz (truth + decoys)
+    postprocess: str = "argmax"           # argmax (v4): model genotype as-is (dvtools cvo2vcf) | dv: postprocess_variants
     threads: int = 1
     timeout_s: int = 3_600
 
@@ -190,8 +203,10 @@ class Config:
         if path:
             with open(path) as fh:
                 data = json.load(fh)
+        
         for k, v in overrides.items():
             data.setdefault(k, {}).update(v)
+        print(f"Extra Config data: {data}", flush=True)
         kw = {}
         for f in dataclasses.fields(cls):
             base = f.default_factory()

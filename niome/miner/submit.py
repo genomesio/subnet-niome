@@ -18,8 +18,9 @@ unless you become king, in which case validators publish them.
 
 Submission fee: each epoch, a hotkey's entry is evaluated only if its commitment references a fee
 transfer (``pay`` prints the reference, ``<block>-<extrinsic index>``) made from the hotkey's coldkey
-during that epoch's submission window. One payment covers any number of re-commits in the window
-(re-seal, re-submit with the same --payment); it is used up when the window closes.
+from the hotkey's coldkey. One payment covers any number of re-commits (re-seal, re-submit with the same
+--payment). It is used up only when it backs an entry at an epoch's close; a payment that backed nothing
+(e.g. paid in epoch 1 but never committed) stays valid for later epochs.
 """
 from __future__ import annotations
 
@@ -63,7 +64,7 @@ def with_published_extensions(cfg: Config, url: str, allow_file: bool = False) -
 
 
 def pay_fee(chain, wallet, cfg: Config) -> tuple[str, int]:
-    """Transfer the submission fee from the wallet's coldkey; returns (payment reference, epoch it backs)."""
+    """Transfer the submission fee from the wallet's coldkey; returns (payment reference, epoch whose window it was made in)."""
     if not cfg.fee.address:
         raise SystemExit("no fee address configured (config fee.address)")
     ref = chain.transfer(wallet, cfg.fee.address, cfg.fee.amount_rao)
@@ -187,15 +188,16 @@ def main(argv=None):
         print(f"block {block}: submission window open for epoch {e}, closes at block {sched.close(e)} "
               f"(~{sched.seconds_until(block, sched.close(e)) / 3600:.1f} h); epoch length {sched.blocks(e)} blocks")
         if cfg.fee.required(e):
-            print(f"fee: {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} per epoch")
+            print(f"fee: {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} per evaluated entry")
         for r in chain.commitments(CHANNEL_PERIODIC):
             if r.hotkey == hk:
                 print(f"commit_block={r.commit_block} {r.plaintext}")
         return 0
     if a.cmd == "pay":
         ref, e = pay_fee(chain, wallet, cfg)
-        print(f"paid {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} for epoch {e}: payment {ref}\n"
-              f"submit with --payment {ref} (valid for any re-commit until block {sched.close(e)})")
+        print(f"paid {cfg.fee.amount_rao / 1e9:g} TAO to {cfg.fee.address} (epoch {e} window): payment {ref}\n"
+              f"submit with --payment {ref}; valid until it backs an entry at an epoch's close "
+              f"(next close: block {sched.close(e)})")
         return 0
     if a.cmd == "seal":
         with open(a.path, "rb") as fh:
@@ -227,9 +229,8 @@ def main(argv=None):
         if payment:
             if not PAYMENT_RE.match(payment):
                 ap.error("--payment must look like <block>-<extrinsic index>")
-            pe = sched.submission_epoch(int(payment.split("-")[0]))
-            if pe != hdr["epoch"]:
-                raise SystemExit(f"payment {payment} was made for epoch {pe}, not {hdr['epoch']}; pay again")
+            if int(payment.split("-")[0]) > chain.current_block():
+                raise SystemExit(f"payment {payment} is in a future block")
         elif cfg.fee.required(hdr["epoch"]):
             raise SystemExit("this epoch requires a submission fee: run `niome-miner pay` and pass --payment, "
                              "or use --pay")
