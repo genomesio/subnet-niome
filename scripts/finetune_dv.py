@@ -133,7 +133,8 @@ def main():
         dvw = a.model[:-4] + ".dvw"
         with open(os.path.join(OUT, dvw), "wb") as fh:
             fh.write(data)
-        print(f"[pack] {dvw} {len(data)} bytes, model hash {m.sha256}, delta {m.stats}")
+        print(f"[pack] {dvw} {len(data)} bytes, model hash {m.file_sha256}, tensor digest {m.sha256}, delta {m.stats}")
+
 
 if __name__ == "__main__":
     main()

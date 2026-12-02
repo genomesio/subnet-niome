@@ -1,7 +1,7 @@
 """Build an evaluation task bundle from a seed.
 
 Public bundle (given to miner containers, read-only):
-    reads.bam, reads.bam.bai    20x 2x150 paired-end, aligned to GRCh38
+    reads.bam, reads.bam.bai    10x 2x150 paired-end, aligned to GRCh38
     regions.bed                 windows to call in (whole windows; miners must not rely on them
                                 being SV-enriched — calls outside are ignored)
     task.json                   protocol + task id + reference name (no truth, no seed)

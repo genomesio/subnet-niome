@@ -46,6 +46,8 @@ python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4            # held-o
 - The candidate ceiling is fixed by the protocol: weights cannot create candidates. See
   [benchmark.md](benchmark.md) §4.
 
+## Validation
+
 Before submitting, run `niome-miner validate model.dvw --base base.npz`. A global delta below
 1e-4 is rejected as `base-copy`, and any tensor that moved more than 1.0× its base norm is
 rejected as `invalid`.
