@@ -9,6 +9,7 @@ Tasks use seeds ``bench-<i>`` (disjoint from the ``train-<i>`` training seeds). 
 ("base") is always included and is the bootstrap baseline.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -20,7 +21,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from niome.config import Config  # noqa: E402
+from niome.config import PROTOCOL_VERSION, Config  # noqa: E402
 from niome.dv import bundle as B  # noqa: E402
 from niome.dv.runtime import DVRuntime  # noqa: E402
 from niome.intervals import Intervals  # noqa: E402
@@ -35,8 +36,8 @@ def main():
     ap.add_argument("bundles", nargs="*")
     ap.add_argument("--tasks", type=int, default=4)
     ap.add_argument("--windows", type=int, default=6)
-    ap.add_argument("--seed-prefix", default="bench")
-    ap.add_argument("--workdir", default=os.path.join(HERE, "work", "bench"))
+    ap.add_argument("--seed-prefix", default="train")
+    ap.add_argument("--workdir", default=os.path.join(HERE, "work", "train"))
     ap.add_argument("--dv-root", default=os.environ.get("NIOME_DV_ROOT", "/opt/dv-root"))
     ap.add_argument("--backend", default="chroot")
     ap.add_argument("--base-npz", default=os.path.join(HERE,  "base.npz"))
@@ -62,18 +63,28 @@ def main():
     report = {"models": {n: info for n, _, info in models}, "tasks": []}
     log = os.path.join(a.workdir, "dv_bench.log")
     for i in range(a.tasks):
-        tname = f"{a.seed_prefix}{i:02d}"
+        # tname = f"{a.seed_prefix}{i:02d}"
+        tname = f"t{i:02d}"
         tdir = os.path.join(a.workdir, tname)
-        if not os.path.exists(os.path.join(tdir, "task.json")):
+        meta = os.path.join(tdir, "public", "task.json")
+        stale = not os.path.exists(meta) or json.load(open(meta)).get("protocol") != PROTOCOL_VERSION
+        if stale:  # missing, or built by an older protocol (e.g. v3 BAMs without split-read merging)
             subprocess.run([sys.executable, "-m", "niome.genome.task", "--seed", f"{a.seed_prefix}-{i}",
                             "--out", tdir, "--windows", str(a.windows)], cwd=HERE, check=True,
                            stdout=subprocess.DEVNULL)
         t0 = time.time()
         t_prep = time.time() - t0
         truth = os.path.join(tdir, "private", "truth.vcf.gz")
-        # truth_gz = explicit_truth(truth, os.path.join(tdir, "truth_tmp.vcf.gz"))
         conf = os.path.join(tdir, "private", "confident.bed")
-        rel = rt.prepare_task(tdir, f"bench_{tname}", log=log, truth=truth, confident=conf)
+        # calling-mode make_examples, exactly as validator/evaluate.py does: the truth is only used by the
+        # scorer below. (Training-mode examples are labeled and filtered against the truth, so models would
+        # be scored on candidates a validator never builds -- and they are trivially reusable as training data.)
+        # the exchange name must identify the task itself, not just its name: the same tname in two
+        # workdirs (e.g. bench-0 built with different --config) would otherwise reuse stale examples
+        tid = hashlib.sha256(open(os.path.join(tdir, "private", "candidates.vcf.gz"), "rb").read()
+                             + open(os.path.join(tdir, "public", "reads.bam"), "rb").read(1 << 20)).hexdigest()[:10] \
+            if os.path.exists(os.path.join(tdir, "private", "candidates.vcf.gz")) else "x"
+        rel = rt.prepare_task(tdir, f"benchcall_v{PROTOCOL_VERSION}_{tname}_{tid}", log=log, truth=truth, confident=conf)
 
         lab = Labeler.from_paths(cfg.paths, chroms=Intervals.read_bed(conf).chroms())
         trow = {"task": tname, "make_examples_s": round(t_prep, 1), "models": {}}
@@ -118,8 +129,8 @@ def main():
         json.dump(report, fh, indent=1, default=float)
     for name, r in report["summary"].items():
         c = r["components"]
-        print(f"\n{name}: composite {r['composite']:.4f}  macro_f1 {c['macro_f1']:.3f}  rare_f1 {c['rare_f1']:.3f}  "
-              f"difficult_f1 {c['difficult_f1']:.3f}  genotype {c['genotype']:.3f}  f1 {c['f1']:.3f}")
+        print(f"\n{name}: composite {r['composite']:.4f}  macro {c['macro']:.3f}  rare {c['rare']:.3f}  "
+              f"difficult {c['difficult']:.3f}  all {c['all']:.3f}  f1 {c['f1']:.3f}  gt {c['gt_concordance']:.3f}")
         for k, v in r["strata"].items():
             print(f"   {k:16s} TP {v['TP']:4d} FN {v['FN']:4d} FP {v['FP']:4d}  P {v['precision']:.3f} "
                   f"R {v['recall']:.3f} F1 {v['f1']:.3f} GT {v['gt_concordance']:.3f}")

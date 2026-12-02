@@ -20,9 +20,10 @@ TASK_FILES = (
     "public/reads.bam", "public/reads.bam.bai", "public/regions.bed", "public/task.json",
     "private/truth.vcf.gz", "private/truth.vcf.gz.tbi", "private/confident.bed",
     "private/strata.json", "private/windows.json",
+    "private/candidates.vcf.gz", "private/candidates.vcf.gz.tbi",
 )
 REQUIRED = {"public/reads.bam", "public/reads.bam.bai", "public/regions.bed", "private/truth.vcf.gz",
-            "private/confident.bed"}
+            "private/confident.bed", "private/candidates.vcf.gz", "private/candidates.vcf.gz.tbi"}
 
 
 class TaskSourceError(RuntimeError):

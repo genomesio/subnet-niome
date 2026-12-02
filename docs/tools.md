@@ -107,7 +107,7 @@ niome-miner status --netuid N --wallet.hotkey H
 ### `niome-task`
 
 Module `niome.genome.task`. Builds a task deterministically from a seed: windows, planted SVs,
-simulated 30x reads, minimap2 2.28 alignment. Details: [benchmark.md](benchmark.md).
+simulated 20x reads, minimap2 2.28 alignment. Details: [benchmark.md](benchmark.md).
 
 | flag | required | meaning |
 |---|---|---|
@@ -139,7 +139,7 @@ Reference miner ([training.md](training.md)). Phases run in order:
 
 | phase | does |
 |---|---|
-| `examples` | training-mode `make_examples` on `work/train/t*` (built with `niome-task --seed train-<i>`) |
+| `examples` | SV discovery + labeled training-mode `make_examples` on `work/train/t*` (built with `niome-task --seed train-<i>`; tasks from an older protocol are refused, so regenerate them) |
 | `train` | `dvtools finetune` -> `work/dv_ref/model.npz` |
 | `pack` | -> `work/dv_ref/model.dvw`, validated |
 
@@ -150,7 +150,13 @@ Reference miner ([training.md](training.md)). Phases run in order:
 | `--backend` | `chroot` or `docker` |
 | `--steps`, `--lr`, `--batch` | SGD steps, learning rate, batch size |
 | `--train-from` | first trainable InceptionV3 block (e.g. `mixed9`); earlier layers stay frozen |
+| `--save-every` | also save `model.step<N>.npz` every N training steps, for learning curves; default `0` (off) |
+| `--model` | `pack`: weights file in `--out` to pack (default `model.npz`; e.g. `model.step300.npz` → `model.step300.dvw`) |
 | `--seed` | RNG seed |
+| `--out` | output dir for `base.npz`, `model.npz`, `model.dvw` and logs (default `work/dv_ref_200_2nd_over`) |
+| `--train-dir` | directory of `niome-task` training tasks (default `work/train`) |
+| `--val-tasks` | glob of prepared `work/train` tasks held out for validation loss/accuracy (never trained on) |
+| `--val-n` | tasks held out (last by name) when `--val-tasks` is not given; default 2, `0` = none. Tasks with `bench-*` seeds are always refused |
 
 ### `scripts/benchmark.py`
 

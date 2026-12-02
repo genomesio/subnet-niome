@@ -32,11 +32,12 @@ convention).
 ## Composite
 
 ```
-composite = 0.40 · macro_F1(type×size) + 0.30 · F1(rare) + 0.15 · F1(difficult) + 0.15 · F1_gt
+E(s)      = max(0, 1 − (FN + FP) / truth)      genotype-strict counts
+composite = 0.55 · macro_E(type×size) + 0.30 · E(rare) + 0.15 · E(difficult)
 ```
 
-`F1_gt` counts a TP only if its genotype is right; a wrong-genotype TP becomes both an
-FN and an FP. Invalid output scores 0.
+Genotype-strict: a TP whose genotype is wrong counts as both an FN and an FP. Every error costs
+1/truth of a component, clamped at 0 (protocol v4; earlier protocols used F1). Invalid output scores 0.
 
 ## Dethroning
 
@@ -51,10 +52,10 @@ AND  the 2.5% quantile of the paired window-bootstrap difference > 0
 The bootstrap RNG is seeded from the task seed, so every validator gets the same decision.
 
 ## Inference determinism
-Candidates are generated once per task by stock `make_examples` and shared by every model. Each
+Candidates are generated once per task (`genome/discover.py`, imported into `make_examples`) and shared by every model. Each
 model runs `call_variants` from the same pinned image with `TF_ENABLE_ONEDNN_OPTS=0`, fixed thread
 counts and batch 32, so validators on the same CPU class produce identical VCFs. Validators on
-different CPU classes can differ in the last bits of a genotype likelihood. The dethroning margin
+different CPU classes can differ in the last bits of a genotype likelihood. The bootstrap margin
 (0.05) is far above that level of noise.
 
 See also the [docs index](README.md).

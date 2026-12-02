@@ -130,7 +130,8 @@ def main(argv=None):
     if not a.skip_resource_check:
         verify_resources(cfg)
     rt = DVRuntime(backend=cfg.dv.backend, root=cfg.dv.root, image=cfg.dv.image, threads=cfg.dv.threads,
-                   batch_size=cfg.dv.batch_size, min_len=cfg.match.sizefilt, timeout_s=cfg.dv.timeout_s)
+                   batch_size=cfg.dv.batch_size, min_len=cfg.match.sizefilt, timeout_s=cfg.dv.timeout_s,
+                   candidates=cfg.dv.candidates, postprocess=cfg.dv.postprocess)
     base_npz = a.base_npz or os.path.join(a.workdir, "base.npz")
     if not os.path.exists(base_npz):
         os.makedirs(a.workdir, exist_ok=True)
