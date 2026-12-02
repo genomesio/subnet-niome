@@ -4,7 +4,7 @@ A miner submits by publishing a plain channel-0 commitment:
 
     <COMMIT_PREFIX>|<epoch>|<model hash>|<envelope sha256>|<envelope url>[|<payment block>-<extrinsic index>]
 
-The model hash is the canonical tensor digest of the .dvw (niome.dv.bundle.canonical_digest); the
+The model hash is the sha256 of the .dvw file; the
 .dvw itself travels in an envelope encrypted to the validators' advertised X25519 keys. The optional
 payment reference names the submission-fee transfer (see config.FeeSpec); it is required once fees apply.
 
@@ -38,7 +38,7 @@ def _epoch(s: str) -> int:
 @dataclass(frozen=True)
 class Submission:
     epoch: int
-    model_hash: str      # canonical tensor digest of the .dvw
+    model_hash: str      # sha256 of the .dvw file
     envelope_hash: str   # sha256 of the encrypted envelope bytes
     url: str
     payment: Optional[str] = None   # "<block>-<extrinsic index>" of the fee transfer
