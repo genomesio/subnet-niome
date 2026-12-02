@@ -148,16 +148,21 @@ the bootstrap.
 ### 2.4 Composite (`ScoreWeights`)
 
 ```
-F1(s)      = 2PR/(P+R),  R = TP_base/(TP_base+FN),  P = TP_comp/(TP_comp+FP)
-macro_f1   = mean F1 over the TYPE:BIN strata that contain at least one truth SV or one call
-genotype   = F1 where only GT-correct TPs count (a wrong-GT TP is both an FN and an FP)
-composite  = 0.40·macro_f1 + 0.30·F1(rare) + 0.15·F1(difficult) + 0.15·genotype
+strict(s)  : a TP whose genotype is wrong counts as both an FN and an FP
+E(s)       = max(0, 1 − (FN + FP) / truth)   over strict counts; 0 when s has no truth
+macro      = mean E over the TYPE:BIN strata that contain at least one truth SV or one call
+composite  = 0.55·macro + 0.30·E(rare) + 0.15·E(difficult)
 ```
 
-Component keys in reports: `macro_f1`, `rare_f1`, `difficult_f1`, `genotype`, `f1`.
-The composite lies in [0, 1] and is published as a percentage. `f1` (F1 on `all`) is reported but
-not weighted. Because of the macro average, a 1 kb insertion counts as much as a 100 bp deletion.
-Large insertions and inversions are rare in each task, but each one moves the score a lot.
+Protocol v4 scores **errors, genotype-strict** (v3 and earlier: 0.40 macro-F1 + 0.30 F1(rare) +
+0.15 F1(difficult) + 0.15 genotype-F1). Every miss, false call or wrong genotype costs 1/truth of a
+component, so a model that accepts many decoys scores 0 however many real SVs it finds. On the v4
+benchmark tasks a model fine-tuned briefly or on other data plateaus far below one that saw the task
+(§4.0): the score is easy to reach by memorising a task and hard to raise on unseen ones.
+
+Component keys in reports: `macro`, `rare`, `difficult`, `all` (E on all SVs), plus `f1` and
+`gt_concordance` (informational, not weighted). The composite lies in [0, 1] and is published as a
+percentage. Because of the macro average, a 1 kb insertion counts as much as a 100 bp deletion.
 
 ### 2.5 Paired bootstrap (`metrics.paired_bootstrap`)
 

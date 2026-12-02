@@ -37,6 +37,13 @@ class SV:
         return self.start, self.end
 
 
+_RC = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+
+
+def _revcomp(s):
+    return s.translate(_RC)[::-1].upper()
+
+
 def _svtype(rec, alt):
     if alt is not None and ("[" in alt or "]" in alt):
         return "BND"
@@ -48,6 +55,8 @@ def _svtype(rec, alt):
         return {"CNV": "UNK", "TRA": "BND"}.get(t, t)
     if alt is not None and not alt.startswith("<"):
         d = len(alt) - len(rec.ref)
+        if d == 0 and len(alt) > 2 and _revcomp(alt[1:]) == rec.ref[1:].upper() and alt[0].upper() == rec.ref[0].upper():
+            return "INV"   # explicit inversion: anchor base + reverse-complemented span
         return "INS" if d > 0 else "DEL" if d < 0 else "UNK"
     if alt:
         m = SYMBOLIC.match(alt)
@@ -70,7 +79,7 @@ def _size(rec, alt, start, end):
         return end - start
     r, a = len(rec.ref), len(alt or "")
     if r == a:
-        return 0 if r == 1 else r
+        return 0 if r == 1 else r - 1   # explicit inversion: span without the anchor base
     return abs(r - a)
 
 

@@ -19,6 +19,7 @@ class State:
     attempts: dict = field(default_factory=dict)        # str(epoch) -> failed attempts
     last_weights_block: int = 0
     extensions: Optional[dict] = None                   # locked epoch extensions {"epoch": [extra_sub, extra_eval]}
+    spent_payments: dict = field(default_factory=dict)  # fee payment "<block>-<idx>" -> {"epoch", "hotkey"}; never pruned
 
     @classmethod
     def load(cls, path: str) -> "State":
@@ -50,6 +51,10 @@ class State:
         if key not in self.first_seen:
             self.first_seen[key] = int(commit_block)
         return self.first_seen[key]
+
+    def spend(self, claims: dict, epoch: int):
+        for ref, hk in claims.items():
+            self.spent_payments[ref] = {"epoch": int(epoch), "hotkey": hk}
 
     def crown(self, king: dict, keep: int):
         self.king = king

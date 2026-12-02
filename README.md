@@ -15,8 +15,9 @@ rare-disease loci.
 - **Privacy:** the weights are sealed to the validators' X25519 keys. The public sees *who*
   submitted (hotkey, commit block, model hash) before scoring and the leaderboard after it. **Only
   the king's weights are ever published.**
-- **Tasks:** generated locally by every validator from a post-close block hash, so honest
-  validators build byte-identical tasks.
+- **Tasks:** generated locally by every validator from a post-close block hash (default), or
+  generated privately by the owner. In that case the owner commits the tarball digest on chain
+  before close and releases it sealed to the validators after the seed block.
 - **Validator keys:** each validator serves `<public>/validator_key.json`. Miners seal to the keys
   they fetch with `niome-miner seal --key-source URL` (or `NIOME_KEY_SOURCES`).
 
@@ -32,11 +33,12 @@ minimap2/DeepVariant setup, env vars) and [design](docs/design.md).
 
 ```
 niome/
-  config.py           protocol v3: TaskSpec, MatchParams, ScoreWeights, EpochSpec, DVSpec, resource pins
+  config.py           protocol v4: TaskSpec, MatchParams, ScoreWeights, EpochSpec, DVSpec, resource pins
   dv/                 bundle.py (.dvw pack/validate, canonical digest, delta stats + sketch), runtime.py (chroot/docker
                       DeepVariant: make_examples once, call_variants + postprocess per model), base_spec.json,
                       tools/dvtools.py (runs inside the image: export-base, npz2ckpt, filter, finetune)
-  genome/             hidden-task generator (windows, SV planter, read simulator, pinned minimap2 alignment)
+  genome/             hidden-task generator (windows, SV planter, read simulator, pinned minimap2 alignment,
+                      split-read merging) and SV candidate discovery (discover.py)
   tasks/              source.py (seed task, resource/minimap2 pinning, task digest)
   scoring/            in-repo truvari-bench-equivalent matcher, stratified counts, composite, bootstrap
   privacy/envelope.py binary chunked ChaCha20-Poly1305 + X25519 envelopes, pinned-IP hardened fetch with retries

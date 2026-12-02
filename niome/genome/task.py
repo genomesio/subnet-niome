@@ -1,7 +1,7 @@
 """Build an evaluation task bundle from a seed.
 
 Public bundle (given to miner containers, read-only):
-    reads.bam, reads.bam.bai    30x 2x150 paired-end, aligned to GRCh38
+    reads.bam, reads.bam.bai    10x 2x150 paired-end, aligned to GRCh38
     regions.bed                 windows to call in (whole windows; miners must not rely on them
                                 being SV-enriched — calls outside are ignored)
     task.json                   protocol + task id + reference name (no truth, no seed)
@@ -27,6 +27,8 @@ from ..config import Config, PROTOCOL_VERSION
 from ..intervals import Intervals
 from ..seeding import rng
 from .align import align
+from .decoys import window_candidates
+from .discover import write_candidates
 from .planter import VCF_HEADER_INFO, build_haplotypes, plan_svs, sv_to_vcf_fields
 from .simulate import simulate_pairs, write_fastq
 from .windows import load_bed, load_clinvar, select_windows
@@ -72,7 +74,8 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
     clinvar_iv = Intervals.from_list((c, s, max(e, s + 1)) for c, s, e, *_ in clinvar)
     difficult = Intervals.read_bed(paths.difficult_bed, chroms={w.chrom for w in windows})
 
-    records, strata, pairs = [], [], []
+    records, strata, pairs, cands = [], [], [], []
+    n_cand = {"truth": 0, "near": 0, "phantom": 0}
     confident = Intervals()
     for w in windows:
         r = rng(seed, "window", w.idx)
@@ -82,6 +85,10 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
         svs = plan_svs(r, ref, spec, local)
         h0, h1 = build_haplotypes(r, ref, svs, spec)
         pairs.append(simulate_pairs(r, (h0, h1), spec))
+        wc, wn = window_candidates(rng(seed, "decoy", w.idx), ref, w.chrom, w.start, svs, spec, local)
+        cands += wc
+        for k, v in wn.items():
+            n_cand[k] += v
         confident.add(w.chrom, w.start + spec.window_pad // 2, w.end - spec.window_pad // 2)
         for sv in svs:
             rec = sv_to_vcf_fields(sv, ref, w.chrom, w.start, w.name)
@@ -104,7 +111,8 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
         n = write_fastq(fq1, fq2, pairs, rng(seed, "fastq"))
         del pairs
         log(f"[task] {n} read pairs simulated; aligning", flush=True)
-        align(fq1, fq2, os.path.join(pub, "reads.bam"), fasta, windows, tmp, threads=spec.align_threads)
+        align(fq1, fq2, os.path.join(pub, "reads.bam"), fasta, windows, tmp, threads=spec.align_threads,
+              split_min_del=spec.split_merge_min_del)
         if keep_fastq:
             shutil.move(fq1, os.path.join(priv, "r1.fq"))
             shutil.move(fq2, os.path.join(priv, "r2.fq"))
@@ -122,6 +130,7 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
     with open(os.path.join(pub, "task.json"), "w") as fh:
         json.dump(task_meta, fh, indent=1)
     _write_truth_vcf(os.path.join(priv, "truth.vcf.gz"), fasta, records)
+    write_candidates(os.path.join(priv, "candidates.vcf.gz"), cands, fasta)
     confident.write_bed(os.path.join(priv, "confident.bed"))
     with open(os.path.join(priv, "strata.json"), "w") as fh:
         json.dump(strata, fh)
@@ -130,9 +139,9 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
     with open(os.path.join(priv, "seed.txt"), "w") as fh:
         fh.write(seed + "\n")
     with open(os.path.join(outdir, "task.json"), "w") as fh:
-        json.dump({**task_meta, "n_truth": len(records), "n_windows": len(windows),
+        json.dump({**task_meta, "n_truth": len(records), "n_windows": len(windows), "candidates": n_cand,
                    "fingerprint": cfg.task_fingerprint()}, fh, indent=1)
-    log(f"[task] {tid}: {len(records)} truth SVs -> {outdir}", flush=True)
+    log(f"[task] {tid}: {len(records)} truth SVs, candidates {n_cand} -> {outdir}", flush=True)
     return {"task_id": tid, "outdir": outdir, "n_truth": len(records)}
 
 

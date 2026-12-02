@@ -16,13 +16,35 @@ python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4            # held-o
 ## Data
 
 - `train-<i>` seeds never collide with `bench-<i>` or block-hash validator seeds.
-- `make_examples --mode training` labels candidates against the task's truth VCF inside
-  `confident.bed`. Symbolic records (`<INV>`) are dropped from the training truth, because
-  DeepVariant labels only explicit alleles.
+- Training examples come from the candidates validators use (protocol v4: the task's
+  `private/candidates.vcf.gz`, every planted SV plus hard decoys; `genome/discover.py`).
+  `discover.label_candidates` gives each candidate the genotype of the truth SV the scorer would
+  match it to (one candidate per SV); every other candidate is labeled 0/0. That labeled VCF is
+  `make_examples --mode training --variant_caller vcf_candidate_importer`'s truth inside
+  `confident.bed`. Truth SVs without a candidate get no example, because calling mode never shows
+  them to the model either.
 - Only SV-sized candidates (an ALT with a length difference ≥ 30 bp) are kept. This is the same
   filter validators apply. Forty 6-window tasks give 380 examples (labels hom-ref 61, het 153,
   hom-alt 166). Images are stored in a disk-backed uint8 memmap, so the data set is not limited
   by RAM.
+
+## Optimisation (`dvtools.py finetune`)
+
+- The network is initialised from the base. Every layer up to `train_from` (default `mixed9`)
+  stays frozen, and BatchNorm statistics are never updated (`training=False`).
+- Training uses SGD with momentum 0.9 and categorical cross-entropy on DeepVariant's own
+  preprocessing ((x − 128)/128).
+- The output is a full checkpoint: every tensor is written, trained or not.
+
+## Where the headroom is
+
+- More and more varied SV-sized examples: more tasks, more windows, real-data truth sets you hold
+  yourself.
+- Deeper unfreezing (`--train-from mixed7`, or full) if your host has more memory. A full
+  fine-tune at batch 8 was OOM-killed in 1 GB.
+- Genotype calibration for het/hom-alt among the 50–300 bp candidates.
+- The candidate ceiling is fixed by the protocol: weights cannot create candidates. See
+  [benchmark.md](benchmark.md) §4.
 
 ## Validation
 
