@@ -13,6 +13,10 @@ raises ValueError on records over 128 bytes (``BigRaw``, returned as text rather
 Fee checks read one block's ``System.Events`` (the payment's block, named in the commitment) and keep the
 Balances.Transfer events of the named extrinsic. The sync client has no public events read in 11.3.7, so
 it goes through the client's substrate transport.
+
+First commitments are recovered by searching historical ``ChannelLastCommitment`` snapshots. The write
+event and extrinsic at the first changed block provide the original payload, including multiple writes
+within one block.
 """
 from __future__ import annotations
 
@@ -74,6 +78,137 @@ class BittensorChain:
             out.append(rec)
         return sorted(out, key=lambda r: (r.commit_block if r.commit_block is not None else 1 << 62, r.hotkey))
 
+    def commitments_in_window(self, channel: int, start_block: int, end_block: int,
+                              first: bool = True) -> list[CommitRecord]:
+        """Return the first or latest successful channel write per hotkey in a block range."""
+        if start_block > end_block:
+            return []
+
+        bt = _bt()
+        view_cache = {}
+
+        def historical_view(block: int):
+            if block not in view_cache:
+                try:
+                    view_cache[block] = self.client.at(block)
+                except Exception as ex:  # noqa: BLE001
+                    raise RuntimeError(f"historical state unavailable at block {block}") from ex
+            return view_cache[block]
+
+        end_view = historical_view(end_block)
+        storage_key = bt.storage.Commitments.ChannelLastCommitment
+        target = self.mechid * _NETUID_STRIDE + self.netuid
+        mg = end_view.subnets.metagraph(self.netuid)
+        neurons = [Neuron(uid=int(getattr(n, "uid", i)), hotkey=n.hotkey,
+                          validator_permit=bool(getattr(n, "validator_permit", False)),
+                          stake=float(getattr(n, "stake", 0) or 0)) for i, n in enumerate(mg.neurons)]
+
+        if not first:
+            commitment_key = bt.storage.Commitments.ChannelCommitmentOf
+            out = []
+            for neuron in neurons:
+                key = [target, neuron.hotkey, channel]
+                commit_block = _block_value(end_view.query(storage_key, key))
+                if commit_block is None or not start_block <= commit_block <= end_block:
+                    continue
+                raw = end_view.query(commitment_key, key)
+                rec = _to_record(neuron, raw, channel) if raw else None
+                out.append(CommitRecord(neuron.hotkey, neuron.uid, commit_block,
+                                        rec.plaintext if rec else None, channel))
+            return sorted(out, key=lambda r: (r.commit_block, r.hotkey))
+
+        start_view = historical_view(start_block - 1) if start_block > 0 else None
+        first_blocks = {}
+        for neuron in neurons:
+            key = [target, neuron.hotkey, channel]
+            latest = _block_value(end_view.query(storage_key, key))
+            if latest is None or not start_block <= latest <= end_block:
+                continue
+            baseline = _block_value(start_view.query(storage_key, key)) if start_view is not None else None
+            lo, hi = start_block, latest
+            while lo < hi:
+                mid = (lo + hi) // 2
+                observed = _block_value(historical_view(mid).query(storage_key, key))
+                if observed != baseline:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            if _block_value(historical_view(lo).query(storage_key, key)) == baseline:
+                raise RuntimeError(f"could not locate first commitment for {neuron.hotkey} in block window")
+            first_blocks[neuron.hotkey] = (neuron, lo)
+
+        out = []
+        for hotkey, (neuron, block) in first_blocks.items():
+            extrinsic_idx = self._first_commitment_extrinsic(block, hotkey, channel)
+            commitment = self._commitment_from_extrinsic(block, extrinsic_idx, hotkey, channel)
+            out.append(CommitRecord(hotkey, neuron.uid, block, commitment, channel))
+        return sorted(out, key=lambda r: (r.commit_block, r.hotkey))
+
+    def _first_commitment_extrinsic(self, block: int, hotkey: str, channel: int) -> int:
+        """Find the first channel-write extrinsic for a hotkey in a block."""
+        substrate = self.client._client._substrate
+        events = self.client._call(substrate.events(self.block_hash(block)))
+        indices = []
+        for entry in events:
+            rec = entry.value if hasattr(entry, "value") else entry
+            if not isinstance(rec, dict):
+                continue
+            ev = rec.get("event", rec)
+            if not isinstance(ev, dict) or ev.get("module_id") != "Commitments" \
+                    or ev.get("event_id") != "CommitmentBurned":
+                continue
+            attrs = ev.get("attributes")
+            if isinstance(attrs, dict):
+                netuid, mechid = attrs.get("netuid"), attrs.get("mecid")
+                ch, event_hotkey = attrs.get("channel"), attrs.get("hotkey")
+            elif isinstance(attrs, (list, tuple)) and len(attrs) >= 4:
+                netuid, mechid, ch, event_hotkey = attrs[:4]
+            else:
+                raise RuntimeError(f"malformed CommitmentBurned event at block {block}")
+            try:
+                if int(netuid) != self.netuid or int(mechid) != self.mechid or int(ch) != channel:
+                    continue
+                if _ss58(event_hotkey) == hotkey:
+                    indices.append(int(rec["extrinsic_idx"]))
+            except (KeyError, TypeError, ValueError) as ex:
+                raise RuntimeError(f"malformed CommitmentBurned event at block {block}") from ex
+        if not indices:
+            raise RuntimeError(f"missing first-commit event for {hotkey} at block {block}")
+        return min(indices)
+
+    def _commitment_from_extrinsic(self, block: int, extrinsic_idx: int, hotkey: str,
+                                   channel: int) -> Optional[str]:
+        """Decode the commitment payload from its first write extrinsic."""
+        substrate = self.client._client._substrate
+        block_data = self.client._call(substrate.get_block(self.block_hash(block)))
+        try:
+            extrinsic = block_data["extrinsics"][extrinsic_idx]
+            extrinsic = getattr(extrinsic, "value", extrinsic)
+            call = extrinsic["call"]
+            call = getattr(call, "value", call)
+            args = {}
+            for arg in call["call_args"]:
+                value = arg["value"]
+                args[arg["name"]] = getattr(value, "value", value)
+            if call["call_module"] != "Commitments" or call["call_function"] != "set_commitment_to":
+                raise ValueError("commitment event does not match its extrinsic")
+            if (_ss58(args["hotkey"]) != hotkey or int(args["netuid"]) != self.netuid
+                    or int(args["mecid"]) != self.mechid or int(args["channel"]) != channel):
+                raise ValueError("commitment event does not match its extrinsic")
+            data = b"".join(
+                _field_bytes(value)
+                for field in args["info"]["fields"]
+                for name, value in field.items()
+                if name.startswith("Raw") or name == "BigRaw"
+            )
+        except (IndexError, KeyError, TypeError) as ex:
+            raise RuntimeError(f"could not decode first commitment at block {block}") from ex
+        try:
+            return data.decode()
+        except UnicodeDecodeError:
+            return None
+
+
     def commit(self, wallet, data: str, channel: int = 0) -> None:
         bt = _bt()
         self.client.execute(bt.SetChannelCommitment(self.netuid, mechid=self.mechid, channel=channel, data=data), wallet)
@@ -131,6 +266,16 @@ class BittensorChain:
         if not getattr(res, "success", False) or not getattr(res, "extrinsic_id", None):
             raise RuntimeError(f"transfer failed: {getattr(res, 'message', res)}")
         return str(res.extrinsic_id)
+
+
+def _block_value(value) -> Optional[int]:
+    value = getattr(value, "value", value)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as ex:
+        raise RuntimeError(f"invalid ChannelLastCommitment value: {value!r}") from ex
 
 
 def _ss58(v) -> str:

@@ -96,8 +96,8 @@ def step(chain, cfg: Config, state: State, workdir: str, public_dir: str, wallet
         if changed or chain.current_block() - state.last_weights_block >= cfg.epoch.weights_interval_blocks:
             set_weights(chain, wallet, state, cfg, log)
     except Exception as ex:  # noqa: BLE001
-        pass
-        # log(f"[validator] set_weights failed: {type(ex).__name__}: {ex}", flush=True)
+        # pass
+        log(f"[validator] set_weights failed: {type(ex).__name__}: {ex}", flush=True)
 
 
 def check_dirs(workdir: str, public_dir: str):

@@ -133,6 +133,7 @@ class EpochSpec:
     block_time_s: float = 12.0
     weights_interval_blocks: int = 360    # re-assert weights at this cadence
     submission_close_offset: int = 14400 - 3600   # commitments after this offset roll to next epoch
+    recommit_until_block: int = 9637000  # legacy latest-write behavior through this block, inclusive
     # Per-epoch extensions: ((epoch, extra_submission_blocks, extra_eval_blocks), ...). extra_submission
     # moves that epoch's close (and seed) later; both push its end, so every later epoch starts later by
     # their sum. Earlier epochs never move. An extension may target the current epoch, but must not move a
@@ -160,9 +161,10 @@ class EpochSpec:
 class FeeSpec:
     """Submission fee: a hotkey's commitment for epoch e is evaluated only if it references a TAO
     transfer of at least ``amount_rao`` to ``address`` from the hotkey's owner coldkey (or the hotkey
-    itself), made before the commitment. One payment covers any number of re-commits and backs one
-    hotkey; it is used up only when it backs an entry at an epoch's close (evaluation start), otherwise
-    it carries over to later epochs (validator/fees.py)."""
+    itself), made before the commitment. Legacy re-commits through ``EpochSpec.recommit_until_block``
+    may reuse the same payment; only the selected entry is evaluated. A payment is used up only when
+    it backs an entry at an epoch's close (evaluation start), otherwise it carries over to later epochs
+    (validator/fees.py)."""
     address: str = "5HEpXhHdZ1wDLee2KJVNQDXqL9X9k8MDT6rQUm2pX2NCv4sn"                     # fee wallet (ss58); empty = no fee
     amount_rao: int = 200_000_000         # 0.2 TAO
     from_epoch: int = 1                   # first epoch the fee is enforced in

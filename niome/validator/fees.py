@@ -6,7 +6,8 @@ A payment ``<block>-<extrinsic index>`` counts for a hotkey's commitment when
     (or the hotkey itself) totalling at least amount_rao,
   - it was not spent by an earlier evaluated epoch (state.spent_payments) and no earlier-committed
     entrant of e already claimed it in this epoch.
-Re-commits may keep referencing the same payment (only the latest commitment is read).
+Legacy re-commits through the configured cutoff may reuse the same payment; only the selected commitment
+is evaluated and claims the payment.
 
 A payment is spent only when it backs an entry at an epoch's close (evaluation start): the claims returned
 here are recorded by run_epoch once the epoch completes. A payment that backed nothing (no commitment, or
