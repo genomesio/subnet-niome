@@ -1,4 +1,4 @@
-# Mining (v3)
+# Mining
 
 You submit **fine-tuned weights for DeepVariant 1.10.0 WGS** as a `.dvw` bundle. You don't
 submit code.

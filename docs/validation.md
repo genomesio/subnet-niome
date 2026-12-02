@@ -70,11 +70,17 @@ model becomes king.
 
 ### A.3 Evaluation (`validator/evaluate.py`, `dv/runtime.py`)
 
-1. The task comes from `tasks/source.get_task`: a local build from the public seed (Part B.2).
-2. `make_examples` runs **once** with stock calling-mode flags on the public BAM and
-   `regions.bed`, and the examples are filtered to SV-sized sites: an ALT with a length
-   difference ≥ `MatchParams.sizefilt` (30 bp). Whole sites are kept, so multi-allelic
-   genotyping is unchanged.
+1. The task comes from `tasks/source.get_task`: either a local build from the seed, or the
+   owner's committed task (Part B.2).
+2. Candidates are built **once** per task. Protocol v4: the task's own `private/candidates.vcf.gz`
+   (every planted SV plus hard decoys, [benchmark.md](benchmark.md) §1.5).
+   `genome/discover.py` proposed SV candidates from the public BAM and the reference only: CIGAR indels, split reads, and local assembly at clipped
+   breakpoints ([benchmark.md](benchmark.md) §1.4). `make_examples --variant_caller
+   vcf_candidate_importer` then turns them into pileup examples, with calling-mode flags and
+   `regions.bed`. The examples are filtered to SV-sized sites: an ALT that changes the length by
+   ≥ `MatchParams.sizefilt` (30 bp), or an explicit inversion. Whole sites are kept, so
+   multi-allelic genotyping is unchanged. `DVSpec.candidates = "dv"` restores the stock caller,
+   but that is a protocol change.
 3. For each model (base, defending king, valid challengers):
    - `dvtools npz2ckpt` rebuilds DeepVariant's InceptionV3 and assigns the weights.
    - `call_variants` runs with `--batch_size 32`, `TF_USE_LEGACY_KERAS=1`,
@@ -208,6 +214,8 @@ to a new hotkey earns nothing.
 | `image` | `google/deepvariant:1.10.0@sha256:962e…ecbe6` | pinned image (docker backend) |
 | `batch_size` | 32 | `call_variants` batch (1,024 is OOM-killed in 1 GB) |
 | `min_len` | 30 | SV-sized candidate filter |
+| `candidates` | `anchored` | candidate source: `anchored` (v4: the task's truth + decoy candidates), `discover` (`genome/discover.py`, imported into `make_examples`) or `dv` (stock caller) |
+| `postprocess` | `argmax` | v4: each candidate's genotype is the model's most likely one, written by `dvtools cvo2vcf`; `dv` runs `postprocess_variants`, which forces `./.` wherever DeepVariant counted no reads for the allele (AD = 0, e.g. long insertions) whatever the model predicts |
 | `threads` | 1 | TF intra-op threads |
 | `timeout_s` | 3,600 | per DeepVariant command |
 
