@@ -16,15 +16,16 @@ BASE_HOTKEY = "base:deepvariant-1.10.0-wgs"
 class Entry:
     hotkey: str
     uid: Optional[int]
-    model_hash: str
+    model_hash: str                          # committed: sha256 of the .dvw
     first_seen_block: int
     npz_path: str = ""                       # private decrypted weights (0600), deleted after the epoch
+    digest: str = ""                         # canonical tensor digest (dedupe identity; verifies a king's npz)
     sketch: Any = None                       # delta-from-base sketch (copy detection)
     delta: dict = field(default_factory=dict)
     counts: Optional[np.ndarray] = None      # (windows, strata, 6) on this task
     valid: bool = False
     status: str = "pending"                  # public, coarse: ok fetch hash decrypt no-key invalid run empty
-                                             # duplicate near-copy base-copy copy-output
+                                             # duplicate near-copy base-copy copy-output unpaid fee-reused
     error: str = ""                          # private detail, never published
     output_hash: str = ""
     score: float = 0.0
@@ -64,11 +65,12 @@ def dedupe(entries: list[Entry]) -> list[Entry]:
     for e in sorted(entries, key=priority):
         if not e.valid:
             continue
-        if e.model_hash in by_digest:
-            e.duplicate_of = by_digest[e.model_hash].hotkey
-            e.fail("duplicate", "duplicate model hash")
+        ident = e.digest or e.model_hash         # same weights in a different .dvw are still a duplicate
+        if ident in by_digest:
+            e.duplicate_of = by_digest[ident].hotkey
+            e.fail("duplicate", "duplicate model weights")
             continue
-        by_digest[e.model_hash] = e
+        by_digest[ident] = e
         if e.output_hash:
             if e.output_hash in by_output:
                 e.duplicate_of = by_output[e.output_hash].hotkey

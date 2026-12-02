@@ -82,7 +82,7 @@ def main():
         m = B.load(data, base=base)
         with open(os.path.join(OUT, "model.dvw"), "wb") as fh:
             fh.write(data)
-        print(f"[pack] model.dvw {len(data)} bytes, model hash {m.sha256}, delta {m.stats}")
+        print(f"[pack] model.dvw {len(data)} bytes, model hash {m.file_sha256}, delta {m.stats}")
 
 
 if __name__ == "__main__":

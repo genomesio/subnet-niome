@@ -53,7 +53,7 @@ niome-validator --netuid N --wallet.name V --wallet.hotkey H \
 | `--network` | | subtensor network (default `finney`; `test` or a ws:// endpoint) |
 | `--wallet.name`, `--wallet.hotkey` | | validator wallet |
 | `--workdir` | yes | private working dir: tasks, state, envelope key |
-| `--public` | yes | public dir (submissions list, leaderboards, king `.dvw`); serve it over HTTP |
+| `--public` | yes | public dir (submissions list, leaderboards, king `.npz`); serve it over HTTP |
 | `--key` | | X25519 envelope key file (default `<workdir>/envelope.key`, mode 0600) |
 | `--config` | | JSON overrides for the protocol specs ([validation.md](validation.md)) |
 | `--dv-root` | | unpacked DeepVariant 1.10.0 rootfs (chroot backend) |
@@ -76,7 +76,8 @@ Module `niome.miner.submit`. `niome-miner COMMAND [path] [flags]`. Step-by-step:
 | `validate` | `.dvw` | `--base --config` | the validator's exact intake checks (shapes, finiteness, copy-of-base) |
 | `eval` | `.dvw` | `--task --base --dv-root --dv-backend --config` | run DeepVariant with your weights on a task and score it |
 | `seal` | `.dvw` | `--out --key-source --netuid --network --wallet.* --mock` | encrypt to every permitted validator key from the key sources, bound to hotkey, open epoch, model hash |
-| `submit` | | `--envelope --url --netuid --network --wallet.* --mock` | commit `svs3` (hashes + URL) on channel 0 |
+| `pay` | | `--netuid --network --wallet.* --mock` | transfer the submission fee; prints the payment reference |
+| `submit` | | `--envelope --url [--payment B-I \| --pay] --netuid --network --wallet.* --mock` | commit `<COMMIT_PREFIX>` (hashes + URL + payment) on channel 0 |
 | `status` | | `--netuid --network --wallet.* --mock` | your commitment and the current epoch window |
 
 | flag | meaning |

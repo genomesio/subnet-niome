@@ -12,8 +12,8 @@ import json
 import os
 from dataclasses import dataclass, field
 
-PROTOCOL_VERSION = 3
-COMMIT_PREFIX = "svs3"
+PROTOCOL_VERSION = 4
+COMMIT_PREFIX = "svs4"
 KEY_PREFIX = "svsk1"
 MAX_COMMIT_BYTES = 512
 
@@ -123,6 +123,13 @@ class EpochSpec:
     block_time_s: float = 12.0
     weights_interval_blocks: int = 360    # re-assert weights at this cadence
     submission_close_offset: int = 14400 - 3600   # commitments after this offset roll to next epoch
+    # Per-epoch extensions: ((epoch, extra_submission_blocks, extra_eval_blocks), ...). extra_submission
+    # moves that epoch's close (and seed) later; both push its end, so every later epoch starts later by
+    # their sum. Earlier epochs never move. An extension may target the current epoch, but must not move a
+    # boundary that has already passed (extra_submission needs close(e) still ahead, extra_eval needs the
+    # end of e still ahead). The validator locks accepted extensions into state.json (Schedule.adopt).
+    # e.g. ((1, 3600, 0),) -> epoch 1 accepts submissions 3600 blocks (12 h) longer.
+    extensions: tuple = ()
     seed_delay_blocks: int = 10           # task seed = hash(block at close + delay)
     margin: float = 0.05                  # challenger must beat king by this composite margin
     bootstrap_reps: int = 1_000
@@ -132,11 +139,25 @@ class EpochSpec:
     max_runners_up: int = 0
     owner_uid: int = 119                    # burn target; also owns the genesis king (base DeepVariant)
     threads: int = 8
-    copy_cosine: float = 0.97             # delta-from-base cosine vs king / recent kings => near-copy
+    copy_cosine: float = 0.99             # delta-from-base cosine vs king / recent kings => near-copy
     min_delta: float = 1e-4               # global relative delta below this = copy of the base
     max_attempts: int = 3                 # an epoch that keeps failing is skipped after this many tries
     recent_kings: int = 8                 # kings kept for near-copy checks
     keep_epochs: int = 30                 # epoch summaries kept in state
+
+
+@dataclass(frozen=True)
+class FeeSpec:
+    """Submission fee: a hotkey's commitment for epoch e is evaluated only if it references a TAO
+    transfer of at least ``amount_rao`` to ``address`` made inside e's submission window, from the
+    hotkey's owner coldkey (or the hotkey itself). One payment covers any number of re-commits in that
+    window; it is used up when the window closes (evaluation start) and can back only one hotkey."""
+    address: str = "5HEpXhHdZ1wDLee2KJVNQDXqL9X9k8MDT6rQUm2pX2NCv4sn"                     # fee wallet (ss58); empty = no fee
+    amount_rao: int = 200_000_000         # 0.2 TAO
+    from_epoch: int = 1                   # first epoch the fee is enforced in
+
+    def required(self, epoch: int) -> bool:
+        return bool(self.address) and epoch >= self.from_epoch
 
 
 @dataclass(frozen=True)
@@ -159,6 +180,7 @@ class Config:
     match: MatchParams = field(default_factory=MatchParams)
     weights: ScoreWeights = field(default_factory=ScoreWeights)
     epoch: EpochSpec = field(default_factory=EpochSpec)
+    fee: FeeSpec = field(default_factory=FeeSpec)
     dv: DVSpec = field(default_factory=DVSpec)
 
     @classmethod

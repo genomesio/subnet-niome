@@ -1,4 +1,6 @@
-"""Persistent validator state (JSON, atomic writes, bounded): first-seen blocks, king, epochs, attempts."""
+"""Persistent validator state (JSON, atomic writes, bounded): first-seen blocks, king, epochs, attempts,
+and the locked epoch extensions. Older state files (no ``extensions``, epochs without ``schedule``) load
+as is: their epochs ran on the plain schedule, so the locked set starts empty."""
 from __future__ import annotations
 
 import json
@@ -16,6 +18,7 @@ class State:
     epochs: dict = field(default_factory=dict)          # str(epoch) -> {"weights": {hotkey: w}, ...}
     attempts: dict = field(default_factory=dict)        # str(epoch) -> failed attempts
     last_weights_block: int = 0
+    extensions: Optional[dict] = None                   # locked epoch extensions {"epoch": [extra_sub, extra_eval]}
 
     @classmethod
     def load(cls, path: str) -> "State":
@@ -36,6 +39,12 @@ class State:
             os.fsync(fh.fileno())
         os.replace(tmp, self.path)
 
+    def locked_extensions(self) -> Optional[dict]:
+        """The extensions this validator has committed to; None only for a brand-new state (take config)."""
+        if self.extensions is not None:
+            return {int(k): (int(v[0]), int(v[1])) for k, v in self.extensions.items()}
+        return {} if (self.epochs or self.king or self.first_seen) else None
+
     def observe(self, hotkey: str, commit_block: int) -> int:
         key = f"{hotkey}|{commit_block}"
         if key not in self.first_seen:
@@ -45,7 +54,8 @@ class State:
     def crown(self, king: dict, keep: int):
         self.king = king
         if not king.get("base") and not any(k["model"] == king["model"] for k in self.recent_kings):
-            self.recent_kings.append({"hotkey": king["hotkey"], "model": king["model"], "epoch": king["epoch"]})
+            self.recent_kings.append({"hotkey": king["hotkey"], "model": king["model"], "epoch": king["epoch"],
+                                      "digest": king.get("digest") or king["model"]})
             self.recent_kings = self.recent_kings[-keep:]
 
     def prune(self, keep_epochs: int, min_block: int):

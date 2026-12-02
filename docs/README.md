@@ -16,7 +16,7 @@
 
 ```mermaid
 flowchart LR
-  C[channel 0: svs3 commitment] --> E[envelope fetch + decrypt] --> V[.dvw validation + copy checks]
+  C[channel 0: <COMMIT_PREFIX> commitment] --> E[envelope fetch + decrypt] --> V[.dvw validation + copy checks]
   S[seed block hash] --> T[task: windows + planted SVs + 30x reads + minimap2 2.28]
   T --> ME[make_examples once, SV-sized filter]
   V --> CV[call_variants per model: base, king, challengers]
@@ -24,7 +24,7 @@ flowchart LR
   PP --> SC[truvari-equivalent match -> strata counts -> composite]
   SC --> K{king of the hill: margin + paired bootstrap}
   K --> W[weights by hotkey: king takes all by default]
-  K --> PUB[public: submissions list, leaderboard, king .dvw only]
+  K --> PUB[public: submissions list, leaderboard, king .npz only]
 ```
 
 ## Five-minute tour
