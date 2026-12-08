@@ -7,8 +7,9 @@ from dataclasses import dataclass, asdict
 import numpy as np
 import pysam
 
-from ..config import Paths, TaskSpec
-from ..seeding import rng
+from ....config import Paths
+from ..spec import TaskSpec
+from ....seeding import rng
 
 
 @dataclass

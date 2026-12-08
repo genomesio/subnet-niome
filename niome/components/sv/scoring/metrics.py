@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..config import SCORED_TYPES, SIZE_BINS, MatchParams, ScoreWeights
-from ..intervals import Intervals
+from ..spec import SCORED_TYPES, SIZE_BINS, MatchParams, ScoreWeights
+from ....intervals import Intervals
 from ..strata import Labeler
 from .matcher import match
 from .vcfio import InvalidVCF, load_vcf
@@ -113,14 +113,9 @@ def composite_batch(tots: np.ndarray, weights: ScoreWeights | None = None) -> np
 def paired_bootstrap(a: np.ndarray, b: np.ndarray, reps: int, rng: np.random.Generator,
                      weights: ScoreWeights | None = None, alpha: float = 0.05):
     """Resample windows jointly; return (observed diff a-b, lower CI, upper CI, P(diff<=0))."""
-    W = a.shape[0]
-    idx = rng.integers(0, W, size=(reps, W))
-    sa = composite_batch(a[idx].sum(1), weights)
-    sb = composite_batch(b[idx].sum(1), weights)
-    d = sa - sb
-    obs = composite(a.sum(0), weights)[0] - composite(b.sum(0), weights)[0]
-    lo, hi = np.quantile(d, [alpha / 2, 1 - alpha / 2])
-    return float(obs), float(lo), float(hi), float((d <= 0).mean())
+    from ...base import paired_bootstrap as generic
+    return generic(a, b, reps, rng, lambda t: composite_batch(t, weights), alpha,
+                   score=lambda t: composite(t, weights)[0])
 
 
 def evaluate(truth_vcf: str, calls_vcf: str | None, confident_bed: str, labeler: Labeler,

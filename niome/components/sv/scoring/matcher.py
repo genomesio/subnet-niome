@@ -15,8 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..config import MatchParams
-from ..intervals import Intervals
+from ..spec import MatchParams
+from ....intervals import Intervals
 from .vcfio import SV
 
 SCORABLE = {"DEL", "INS", "DUP", "INV"}

@@ -6,8 +6,8 @@ from typing import Any, Optional
 
 import numpy as np
 
-from ..config import EpochSpec, ScoreWeights
-from ..scoring.metrics import composite, paired_bootstrap
+from ..components.base import TaskComponent, paired_bootstrap
+from ..config import EpochSpec
 
 BASE_HOTKEY = "base:deepvariant-1.10.0-wgs"
 
@@ -22,7 +22,7 @@ class Entry:
     digest: str = ""                         # canonical tensor digest (dedupe identity; verifies a king's npz)
     sketch: Any = None                       # delta-from-base sketch (copy detection)
     delta: dict = field(default_factory=dict)
-    counts: Optional[np.ndarray] = None      # (windows, strata, 6) on this task
+    counts: Optional[np.ndarray] = None      # (units, ...) from the task component; axis 0 is resampled
     valid: bool = False
     status: str = "pending"                  # public, coarse: ok fetch hash decrypt no-key invalid run empty
                                              # duplicate near-copy base-copy copy-output unpaid fee-reused
@@ -80,12 +80,13 @@ def dedupe(entries: list[Entry]) -> list[Entry]:
     return entries
 
 
-def decide(entries: list[Entry], king: Entry, spec: EpochSpec, weights: ScoreWeights,
+def decide(entries: list[Entry], king: Entry, spec: EpochSpec, comp: TaskComponent, params: dict,
            rng: np.random.Generator) -> Decision:
     """The defending king (base DeepVariant at genesis) is re-evaluated on the same task. The best
-    valid challenger takes the crown iff diff >= margin and the paired-bootstrap lower bound > 0."""
+    valid challenger takes the crown iff diff >= margin and the paired-bootstrap lower bound > 0
+    (units of the task component's counts, axis 0, resampled jointly)."""
     for e in entries:
-        e.score = composite(e.counts.sum(0), weights)[0] if e.valid and e.counts is not None else 0.0
+        e.score = comp.score(e.counts.sum(0), params)[0] if e.valid and e.counts is not None else 0.0
     valid = sorted([e for e in entries if e.valid], key=Entry.rank_key)
     challengers = [e for e in valid if e is not king and not e.is_base]
     if not (king.valid and king.counts is not None):
@@ -94,8 +95,9 @@ def decide(entries: list[Entry], king: Entry, spec: EpochSpec, weights: ScoreWei
     if not challengers:
         return Decision(king, False, None, {"reason": "no valid challenger"}, valid)
     best = challengers[0]
-    obs, lo, hi, p = paired_bootstrap(best.counts, king.counts, spec.bootstrap_reps, rng, weights,
-                                      spec.bootstrap_alpha)
+    obs, lo, hi, p = paired_bootstrap(best.counts, king.counts, spec.bootstrap_reps, rng,
+                                      lambda t: comp.score_batch(t, params), spec.bootstrap_alpha,
+                                      score=lambda t: comp.score(t, params)[0])
     win = obs >= spec.margin and lo > 0
     stats = {"diff": obs, "ci_lo": lo, "ci_hi": hi, "p_not_better": p, "margin": spec.margin}
     return Decision(best if win else king, win, best, stats, valid)
