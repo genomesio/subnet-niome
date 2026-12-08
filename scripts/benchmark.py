@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Benchmark fine-tuned DeepVariant bundles (.dvw) against stock DeepVariant on held-out seeded tasks,
-with the validator's exact pipeline (shared make_examples, SV-sized filter, per-model call_variants +
-postprocess) and scorer.
+"""Benchmark fine-tuned DeepVariant bundles (.dvw) against stock DeepVariant on held-out seeded tasks of any
+task component, with the validator's exact pipeline (validator/evaluate.py: DeepVariant per sample in the
+task's call mode, the component's evaluate and score, the paired unit bootstrap).
 
-    python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4 --windows 6 --out work/bench/report_dv.json
+    python3 scripts/benchmark.py work/dv_ref/model.dvw --component sv --tasks 4 --windows 6
+    python3 scripts/benchmark.py model.dvw --component rd --tasks 2 --patients 8
 
-Tasks use seeds ``bench-<i>`` (disjoint from the ``train-<i>`` training seeds). Stock DeepVariant
-("base") is always included and is the bootstrap baseline.
+Tasks use seeds ``bench-<i>`` (disjoint from the ``train-<i>`` training seeds) and are built once into
+--workdir/<component>/; a task built with other params is rebuilt. Stock DeepVariant ("base") is always
+included and is the bootstrap baseline.
 """
 import argparse
-import hashlib
+import gc
 import json
 import os
-import subprocess
+import shutil
 import sys
 import time
 
@@ -21,31 +23,41 @@ import numpy as np
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 
-from niome.config import PROTOCOL_VERSION, Config  # noqa: E402
+from niome.components.base import paired_bootstrap, params_sha256, read_task  # noqa: E402
+from niome.components.cli import load  # noqa: E402
+from niome.config import Config  # noqa: E402
 from niome.dv import bundle as B  # noqa: E402
 from niome.dv.runtime import DVRuntime  # noqa: E402
-from niome.intervals import Intervals  # noqa: E402
-from niome.scoring.metrics import STRATA, composite, evaluate, f1, paired_bootstrap  # noqa: E402
 from niome.seeding import rng  # noqa: E402
-from niome.strata import Labeler  # noqa: E402
+from niome.validator.evaluate import run_models  # noqa: E402
 
-from finetune_dv import explicit_truth
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("bundles", nargs="*")
+    ap.add_argument("--component", help="default: the config's component")
+    ap.add_argument("--config")
+    ap.add_argument("--params", help="JSON overrides of the component's params")
     ap.add_argument("--tasks", type=int, default=4)
-    ap.add_argument("--windows", type=int, default=6)
+    ap.add_argument("--windows", type=int, help="sv: task.n_windows (default 6)")
+    ap.add_argument("--patients", type=int, help="rd: design.n_patients")
     ap.add_argument("--seed-prefix", default="bench")
     ap.add_argument("--workdir", default=os.path.join(HERE, "work", "bench"))
     ap.add_argument("--dv-root", default=os.environ.get("NIOME_DV_ROOT", "/opt/dv-root"))
     ap.add_argument("--backend", default="chroot")
-    ap.add_argument("--base-npz", default=os.path.join(HERE,  "base.npz"))
+    ap.add_argument("--base-npz", default=os.path.join(HERE, "base.npz"))
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
-    cfg = Config.load(None, task={"n_windows": a.windows})
-    rt = DVRuntime(backend=a.backend, root=a.dv_root, min_len=cfg.match.sizefilt)
-    rt.stage_reference(cfg.paths.reference)
+    cfg = Config.load(a.config)
+    extra = json.loads(a.params) if a.params else {}
+    name = a.component or cfg.component.name
+    if name == "sv":
+        extra.setdefault("task", {})["n_windows"] = a.windows or 6
+    if a.patients:
+        extra.setdefault("design", {})["n_patients"] = a.patients
+    comp, params = load(cfg, name, extra)
+    comp.verify_resources(params)
+    rt = DVRuntime(backend=a.backend, root=a.dv_root, threads=cfg.dv.threads, batch_size=cfg.dv.batch_size)
     base = B.base_weights(a.base_npz)
     models = [("base", None, {})]
     os.makedirs(os.path.join(a.workdir, "_npz"), exist_ok=True)
@@ -56,83 +68,63 @@ def main():
         models.append((os.path.basename(p), npz, {"model_hash": m.file_sha256, **m.stats}))
         del m
     del base
-    import gc
     gc.collect()
     names = [n for n, _, _ in models]
+    key_of = {n: ("base" if npz is None else info["model_hash"][:24]) for n, npz, info in models}
     counts = {n: [] for n in names}
-    report = {"models": {n: info for n, _, info in models}, "tasks": []}
+    report = {"component": comp.name, "version": comp.version, "params": params,
+              "models": {n: info for n, _, info in models}, "tasks": []}
     log = os.path.join(a.workdir, "dv_bench.log")
+    psha = params_sha256(params)
     for i in range(a.tasks):
         tname = f"{a.seed_prefix}{i:02d}"
-        tdir = os.path.join(a.workdir, tname)
-        meta = os.path.join(tdir, "public", "task.json")
-        stale = not os.path.exists(meta) or json.load(open(meta)).get("protocol") != PROTOCOL_VERSION
-        if stale:  # missing, or built by an older protocol (e.g. v3 BAMs without split-read merging)
-            subprocess.run([sys.executable, "-m", "niome.genome.task", "--seed", f"{a.seed_prefix}-{i}",
-                            "--out", tdir, "--windows", str(a.windows)], cwd=HERE, check=True,
-                           stdout=subprocess.DEVNULL)
+        tdir = os.path.join(a.workdir, comp.name, tname)
+        try:
+            stale = read_task(tdir).get("params_sha256") != psha or read_task(tdir).get("version") != comp.version
+        except (OSError, ValueError):
+            stale = True
+        if stale:
+            shutil.rmtree(tdir, ignore_errors=True)
+            os.makedirs(tdir)
+            comp.build(f"{a.seed_prefix}-{i}", tdir, params, log=lambda *x, **k: None)
+        # the exchange name identifies the task itself (params + seed), so stale examples are never reused
+        task_name = f"bench_{comp.name}_{psha[:10]}_{tname}"
+        trow = {"task": tname, "models": {}}
         t0 = time.time()
-        t_prep = time.time() - t0
-        truth = os.path.join(tdir, "private", "truth.vcf.gz")
-        conf = os.path.join(tdir, "private", "confident.bed")
-        # calling-mode make_examples, exactly as validator/evaluate.py does: the truth is only used by the
-        # scorer below. (Training-mode examples are labeled and filtered against the truth, so models would
-        # be scored on candidates a validator never builds -- and they are trivially reusable as training data.)
-        # the exchange name must identify the task itself, not just its name: the same tname in two
-        # workdirs (e.g. bench-0 built with different --config) would otherwise reuse stale examples
-        tid = hashlib.sha256(open(os.path.join(tdir, "private", "candidates.vcf.gz"), "rb").read()
-                             + open(os.path.join(tdir, "public", "reads.bam"), "rb").read(1 << 20)).hexdigest()[:10] \
-            if os.path.exists(os.path.join(tdir, "private", "candidates.vcf.gz")) else "x"
-        rel = rt.prepare_task(tdir, f"benchcall_v{PROTOCOL_VERSION}_{tname}_{tid}", log=log)
-
-        lab = Labeler.from_paths(cfg.paths, chroms=Intervals.read_bed(conf).chroms())
-        trow = {"task": tname, "make_examples_s": round(t_prep, 1), "models": {}}
-        for name, npz, info in models:
-            out = os.path.join(tdir, f"dv_{name}.vcf.gz")
-            t0 = time.time()
-            mrel = rt.install_weights(npz, info["model_hash"][:24], log=log) if npz else None
-            rt.call(rel, mrel, out, log=log)
-            t_call = time.time() - t0
-            ev = evaluate(truth, out, conf, lab, cfg.match)
-            counts[name].append(ev.counts)
-            s, comp = composite(ev.counts.sum(0), cfg.weights)
-            trow["models"][name] = {"composite": s, **comp, "n_calls": ev.n_calls, "call_s": round(t_call, 1)}
+        for key, ev, err in run_models(comp, params, tdir, rt, os.path.join(tdir, "_runs"), task_name,
+                                       [(key_of[n], npz) for n, npz, _ in models], log=log):
+            n = next(n for n in names if key_of[n] == key)
+            if ev is None or not ev.valid:
+                raise SystemExit(f"{n} failed on {tname}: {err or ev.error}")
+            counts[n].append(ev.counts)
+            s, c = comp.score(ev.counts.sum(0), params)
+            trow["models"][n] = {"composite": s, **c, "n_calls": ev.n_calls}
+        trow["seconds"] = round(time.time() - t0, 1)
         report["tasks"].append(trow)
         print(f"[bench] {tname}: " + ", ".join(f"{k} {v['composite']:.4f}" for k, v in trow["models"].items()),
               flush=True)
-    for name, _, info in models:
-        if info:
-            rt.remove_model(info["model_hash"][:24])
     report["summary"] = {}
-    for name in names:
-        C = np.concatenate(counts[name])
-        tot = C.sum(0)
-        s, comp = composite(tot, cfg.weights)
-        strata = {}
-        for k in STRATA:
-            c = tot[STRATA.index(k)]
-            if c[0] + c[1] + c[2] + c[3] == 0:
-                continue
-            strata[k] = {"TP": int(c[0]), "FN": int(c[1]), "FP": int(c[3]),
-                         "recall": float(c[0] / max(1, c[0] + c[1])), "precision": float(c[2] / max(1, c[2] + c[3])),
-                         "f1": float(f1(*c[:4])), "gt_concordance": float(c[4] / c[0]) if c[0] else 0.0}
-        report["summary"][name] = {"composite": s, "components": comp, "windows": int(C.shape[0]), "strata": strata}
+    for n in names:
+        C = np.concatenate(counts[n])
+        s, c = comp.score(C.sum(0), params)
+        report["summary"][n] = {"composite": s, "components": c, "units": int(C.shape[0]),
+                                **({"strata": comp.summary(C.sum(0), params)} if hasattr(comp, "summary") else {})}
     report["comparisons"] = []
     Bc = np.concatenate(counts["base"])
-    for name in names[1:]:
-        d, lo, hi, p = paired_bootstrap(np.concatenate(counts[name]), Bc, 2000, rng("benchmark", name), cfg.weights)
-        report["comparisons"].append({"a": name, "b": "base", "diff": d, "ci95": [lo, hi], "p_not_better": p,
+    for n in names[1:]:
+        d, lo, hi, p = paired_bootstrap(np.concatenate(counts[n]), Bc, 2000, rng("benchmark", n),
+                                        lambda t: comp.score_batch(t, params), score=lambda t: comp.score(t, params)[0])
+        report["comparisons"].append({"a": n, "b": "base", "diff": d, "ci95": [lo, hi], "p_not_better": p,
                                       "would_dethrone": bool(d >= cfg.epoch.margin and lo > 0)})
-    out = a.out or os.path.join(a.workdir, "report_dv.json")
+    out = a.out or os.path.join(a.workdir, f"report_{comp.name}.json")
     with open(out, "w") as fh:
         json.dump(report, fh, indent=1, default=float)
-    for name, r in report["summary"].items():
-        c = r["components"]
-        print(f"\n{name}: composite {r['composite']:.4f}  macro {c['macro']:.3f}  rare {c['rare']:.3f}  "
-              f"difficult {c['difficult']:.3f}  all {c['all']:.3f}  f1 {c['f1']:.3f}  gt {c['gt_concordance']:.3f}")
-        for k, v in r["strata"].items():
-            print(f"   {k:16s} TP {v['TP']:4d} FN {v['FN']:4d} FP {v['FP']:4d}  P {v['precision']:.3f} "
-                  f"R {v['recall']:.3f} F1 {v['f1']:.3f} GT {v['gt_concordance']:.3f}")
+    for n, r in report["summary"].items():
+        print(f"\n{n}: composite {r['composite']:.4f}  " + "  ".join(
+            f"{k} {v:.3f}" for k, v in r["components"].items() if isinstance(v, (int, float))))
+        for k, v in r.get("strata", {}).items():
+            print(f"   {k:24s} " + "  ".join(f"{m} {x:.3f}" if isinstance(x, float) else f"{m} {x}"
+                                             for m, x in v.items()))
     for c in report["comparisons"]:
         print(f"\n{c['a']} - base: diff {c['diff']:+.4f}, 95% CI [{c['ci95'][0]:+.4f}, {c['ci95'][1]:+.4f}], "
               f"P(not better) {c['p_not_better']:.4f}, would dethrone: {c['would_dethrone']}")
