@@ -46,6 +46,9 @@ class BittensorChain:
         except Exception:  # noqa: BLE001  (older client / pruned node)
             return self.client, True
 
+    def state_available(self, block: int) -> bool:
+        return not self._view(block)[1]
+
     def current_block(self) -> int:
         return int(self.client.block)
 
@@ -219,6 +222,33 @@ class BittensorChain:
                                           weights=list(map(float, weights)), mechid=self.mechid,
                                           version_key=version_key), wallet)
 
+
+    def _uid_index(self, hotkey: str, block: Optional[int]):
+        from bittensor.settings import GLOBAL_MAX_SUBNET_COUNT
+        uid = next((n.uid for n in self.neurons(block) if n.hotkey == hotkey), None)
+        return uid, self.mechid * GLOBAL_MAX_SUBNET_COUNT + self.netuid
+
+    def weights_of(self, hotkey: str, block: Optional[int] = None) -> dict[int, float]:
+        """The weight row ``hotkey`` has on chain as of ``block`` (head if None), normalised to sum 1;
+        {} if the hotkey is not registered or has no row."""
+        bt = _bt()
+        uid, idx = self._uid_index(hotkey, block)
+        if uid is None:
+            return {}
+        view, _ = self._view(block)
+        row = view.query(bt.storage.SubtensorModule.Weights, [idx, uid]) or []
+        total = sum(int(v) for _, v in row)
+        return {int(t): int(v) / total for t, v in row} if total else {}
+
+    def last_weights_block(self, hotkey: str, block: Optional[int] = None) -> Optional[int]:
+        """Block at which ``hotkey`` last set (or, on commit-reveal subnets, committed) weights."""
+        bt = _bt()
+        uid, idx = self._uid_index(hotkey, block)
+        if uid is None:
+            return None
+        view, _ = self._view(block)
+        last = view.query(bt.storage.SubtensorModule.LastUpdate, [idx]) or []
+        return int(last[uid]) if uid < len(last) and int(last[uid]) > 0 else None
 
     def transfers(self, block: int, extrinsic_idx: int) -> list[TransferRecord]:
         h = self.block_hash(block)
