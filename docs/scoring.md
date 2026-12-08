@@ -1,6 +1,9 @@
 # Scoring
 
-## Matching (`niome/scoring/matcher.py`)
+This page covers the `sv` component's matcher. The `rd` component's genotype-exact per-patient scoring is
+in [benchmark.md](benchmark.md) §4.2.
+
+## Matching (`niome/components/sv/scoring/matcher.py`)
 
 A dependency-free re-implementation of `truvari bench` with `--pctseq 0 --pick single --dup-to-ins`.
 
@@ -37,7 +40,7 @@ composite = 0.55 · macro_E(type×size) + 0.30 · E(rare) + 0.15 · E(difficult)
 ```
 
 Genotype-strict: a TP whose genotype is wrong counts as both an FN and an FP. Every error costs
-1/truth of a component, clamped at 0 (protocol v4; earlier protocols used F1). Invalid output scores 0.
+1/truth of a component, clamped at 0 (since protocol v4; earlier protocols used F1). Invalid output scores 0.
 
 ## Dethroning
 
