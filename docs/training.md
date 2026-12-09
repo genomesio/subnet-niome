@@ -6,17 +6,24 @@ commands).
 
 ```bash
 python3 scripts/deepvariant/pull_image.py /opt/dv-root 1.10.0          # once, ~2.1 GB
-for i in $(seq 0 39); do python3 -m niome.genome.task --seed train-$i --out work/train/t$(printf %02d $i) --windows 6; done
+for i in $(seq 0 39); do niome-task --component sv --seed train-$i --out work/train/t$(printf %02d $i) --windows 6; done
 python3 scripts/finetune_dv.py examples --dv-root /opt/dv-root         # training-mode make_examples per task
 python3 scripts/finetune_dv.py train --steps 200 --lr 1e-4 --batch 8    # -> work/dv_ref/model.npz
 python3 scripts/finetune_dv.py pack                                    # -> work/dv_ref/model.dvw (validated)
-python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4            # held-out, vs stock DeepVariant
+python3 scripts/benchmark.py work/dv_ref/model.dvw --component sv --tasks 4   # held-out, vs stock DeepVariant
 ```
+
+The reference recipe trains on the `sv` component (anchored SV candidates). The configured epoch task is
+`rd` (standard calling of small variants and SVs on real reads, `ComponentSpec.name`): build training tasks
+with `niome-task --component rd --seed train-<i> --out ... --patients 4` (the same generator validators use;
+control regions and stress windows are drawn from the seed, so each seed gives new regions; there is no
+fixed training list) and label examples from each task's
+`private/truth/<pid>.vcf.gz`. Benchmark with `scripts/benchmark.py MODEL --component rd --patients 8`.
 
 ## Data
 
 - `train-<i>` seeds never collide with `bench-<i>` or block-hash validator seeds.
-- Training examples come from the candidates validators use (protocol v4: the task's
+- Training examples come from the candidates validators use (`sv`, since protocol v4: the task's
   `private/candidates.vcf.gz`, every planted SV plus hard decoys; `genome/discover.py`).
   `discover.label_candidates` gives each candidate the genotype of the truth SV the scorer would
   match it to (one candidate per SV); every other candidate is labeled 0/0. That labeled VCF is

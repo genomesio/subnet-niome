@@ -12,7 +12,9 @@ submit code.
    `niome-miner validate model.dvw --base base.npz`. This prints the model hash (sha256 of the `.dvw`),
    the tensor digest, and the delta from base. Seal and commit this exact file: re-packing changes the hash.
 5. **Evaluate locally** against stock DeepVariant on a task you built:
-   `python3 -m niome.genome.task --seed s --out work/t --windows 6`, then
+   `niome-task --component rd --seed s --out work/t --patients 4`
+   (the configured task; the same generator validators use, so any seed gives a task like an epoch's: control
+   regions and stress windows are drawn from the seed) or `niome-task --component sv --seed s --out work/t --windows 6`, then
    `niome-miner eval model.dvw --task work/t --base base.npz --dv-root /opt/dv-root`.
    Use `scripts/benchmark.py` for a multi-task paired bootstrap.
 6. **Seal** to every validator key published in the key sources, for the epoch whose window is open:

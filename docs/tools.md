@@ -7,8 +7,10 @@ Every command, script, helper, external binary and environment variable in the r
 |---|---|---|
 | [`niome-validator`](#niome-validator) | CLI | long-running validator loop |
 | [`niome-miner`](#niome-miner) | CLI | export base, pack, validate, eval, seal, submit, status |
-| [`niome-task`](#niome-task) | CLI | build one evaluation/training task from a seed |
-| [`niome-score`](#niome-score) | CLI | score a calls VCF against a task's truth |
+| [`niome-task`](#niome-task) | CLI | build one evaluation/training task of any component from a seed |
+| [`niome-score`](#niome-score) | CLI | score calls against a task's truth (any component) |
+| [`niome.components.conformance`](#niomecomponentsconformance) | module | check a task component against the contract |
+| [`niome.components.rd.prepare`](#niomecomponentsrdprepare) | module | build the `rd` reference bundle and print its pins |
 | [`scripts/finetune_dv.py`](#scriptsfinetune_dvpy) | script | reference miner fine-tune |
 | [`scripts/benchmark.py`](#scriptsbenchmarkpy) | script | held-out benchmark vs stock DeepVariant |
 | [`scripts/run_local_epoch.py`](#scriptsrun_local_epochpy) | script | full two-epoch local competition |
@@ -30,6 +32,7 @@ mkdir -p tools && curl -L https://github.com/lh3/minimap2/releases/download/v2.2
   | tar -xj -C tools                                     # -> tools/minimap2-2.28_x64-linux/minimap2
 python3 scripts/build_resources.py --with-reference      # resources + 0.9 GB GRCh38 cache
 python3 scripts/deepvariant/pull_image.py /opt/dv-root 1.10.0   # ~2.1 GB, resumable
+python3 -m niome.components.rd.prepare                   # only for the rd component: bundle, GIAB, 8.7 GB index
 ```
 
 ---
@@ -38,22 +41,31 @@ python3 scripts/deepvariant/pull_image.py /opt/dv-root 1.10.0   # ~2.1 GB, resum
 
 ### `niome-validator`
 
-Module `niome.validator.neuron`. Each poll: write the envelope key to `<public>/validator_key.json` if needed,
-evaluate the newest epoch whose seed block exists, (re)assert weights. RPC errors skip a poll, never
-kill the loop. Full guide: [validator.md](validator.md).
+Module `niome.validator.neuron`. Two roles ([validation.md](validation.md) B.5):
+
+- `--role owner` (the hotkey of `EpochSpec.owner_uid`): each poll, write the envelope key to
+  `<public>/validator_key.json` if needed, evaluate the newest epoch whose seed block exists, (re)assert
+  weights.
+- `--role follower` (default): each poll, copy the owner's on-chain weight row (mapped by hotkey onto the
+  current metagraph) when it changes and at least every `weights_interval_blocks`. No DeepVariant,
+  resources, key or public directory needed.
+
+RPC errors skip a poll, never kill the loop. Full guide: [validator.md](validator.md).
 
 ```bash
-niome-validator --netuid N --wallet.name V --wallet.hotkey H \
+niome-validator --role owner --netuid N --wallet.name V --wallet.hotkey H \
   --workdir /data/svs --public /srv/svs-public --dv-root /opt/dv-root
+niome-validator --netuid N --wallet.name V --wallet.hotkey H --workdir /data/svs-follow
 ```
 
 | flag | required | meaning |
 |---|---|---|
+| `--role` | | `owner` or `follower` (default) |
 | `--netuid` | yes | subnet uid |
 | `--network` | | subtensor network (default `finney`; `test` or a ws:// endpoint) |
 | `--wallet.name`, `--wallet.hotkey` | | validator wallet |
 | `--workdir` | yes | private working dir: tasks, state, envelope key |
-| `--public` | yes | public dir (submissions list, leaderboards, king `.npz`); serve it over HTTP |
+| `--public` | owner | public dir (submissions list, leaderboards, king `.npz`); serve it over HTTP |
 | `--key` | | X25519 envelope key file (default `<workdir>/envelope.key`, mode 0600) |
 | `--config` | | JSON overrides for the protocol specs ([validation.md](validation.md)) |
 | `--dv-root` | | unpacked DeepVariant 1.10.0 rootfs (chroot backend) |
@@ -106,28 +118,50 @@ niome-miner status --netuid N --wallet.hotkey H
 
 ### `niome-task`
 
-Module `niome.genome.task`. Builds a task deterministically from a seed: windows, planted SVs,
-simulated 10x reads, minimap2 2.28 alignment. Details: [benchmark.md](benchmark.md).
+Module `niome.components.cli` (`task_main`). Builds a task deterministically from a seed with a task
+component (default: the config's `ComponentSpec`): `sv` (windows, planted SVs, simulated 10x reads,
+minimap2) or `rd` (patients from real 1000 Genomes reads with planted alleles). Details:
+[benchmark.md](benchmark.md).
 
 | flag | required | meaning |
 |---|---|---|
 | `--seed` | yes | any string; validators use the epoch seed block, training uses `train-<i>`, benchmarks `bench-<i>` |
-| `--out` | yes | task directory (public BAM/windows + `private/` truth) |
+| `--out` | yes | task directory (`task.json`, `files.json`, `public/`, `private/`) |
+| `--component` | | `sv` or `rd` (default from the config) |
+| `--params` | | JSON overrides of the component's params, e.g. `'{"stress": {"per_context": 4}}'` |
 | `--config` | | spec overrides JSON |
-| `--windows` | | number of windows (smaller = faster dev tasks) |
-| `--keep-fastq` | | keep the simulated FASTQ |
+| `--windows` | | `sv`: number of windows (`task.n_windows`) |
+| `--patients` | | `rd`: number of patients (`design.n_patients`) |
+| `--skip-resource-check` | | dev only: skip the pinned-resource checks |
 
 ### `niome-score`
 
-Module `niome.scoring.cli`. Scores any VCF with the in-repo truvari-equivalent matcher, strata and
-composite ([scoring.md](scoring.md)).
+Module `niome.components.cli` (`score_main`). Scores calls with the component, version and params
+recorded in the task's `task.json`, and prints the composite, its components and the per-stratum counts.
 
 | flag | required | meaning |
 |---|---|---|
 | `--task` | yes | task directory (with `private/`) |
-| `--calls` | yes | calls VCF (`.vcf` or `.vcf.gz`) |
-| `--config` | | spec overrides JSON |
+| `--calls` | yes | `SAMPLE_ID=VCF`, repeatable (sample ids from `task.json`); one bare VCF path for a one-sample task |
+| `--config` | | only its resource paths are used |
 | `--json` | | write the summary JSON here |
+
+### `niome.components.conformance`
+
+`python3 -m niome.components.conformance --component NAME [--windows N | --patients N | --params JSON]
+[--seed S] [--workdir DIR] [--dv ROOT]`. Builds the task three times (twice with one seed, once with
+another) and checks params handling, resources, determinism of the task digest, the task layout, the counts
+of an empty call set, rejection of a corrupt VCF, `score == score_batch`, that the truth scores ≥ 0.99, and
+(with `--dv`) that stock DeepVariant runs in the task's call mode. Exit status = number of failures.
+Contract: `niome/components/SKILL.md`.
+
+### `niome.components.rd.prepare`
+
+`python3 -m niome.components.rd.prepare [--out resources/rd] [--threads 8] [--print-pins]`. Downloads the
+GIAB v3.3 stratifications (the seven stress lists and `Union/GRCh38_notinalldifficultregions`, the easy-region
+pool for control regions) and the 1000 Genomes sample index and pedigree, genotypes every base at every
+catalogue allele, builds the minimap2 short-read index of the pinned reference (about 2 minutes, 11 GB
+of memory), and prints the sha256 pins (`rd/component.py::PINS`).
 
 ---
 
@@ -165,13 +199,17 @@ validator's exact pipeline and a paired bootstrap ([benchmark.md](benchmark.md))
 
 ```bash
 python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4 --windows 6 --out work/bench/report_dv.json
+python3 scripts/benchmark.py model.dvw --component rd --tasks 2 --patients 8
 ```
 
 | flag | meaning |
 |---|---|
 | `bundles...` | positional `.dvw` files; stock DeepVariant ("base") is always included |
+| `--component` | `sv` or `rd` (default from the config) |
+| `--config`, `--params` | spec overrides JSON; component param overrides JSON |
 | `--tasks` | number of held-out tasks (default 4) |
-| `--windows` | windows per task |
+| `--windows` | `sv`: windows per task (default 6) |
+| `--patients` | `rd`: patients per task |
 | `--seed-prefix` | task seed prefix (default `bench`, giving `bench-<i>`) |
 | `--workdir` | where tasks and calls go (default `work/bench`) |
 | `--dv-root`, `--backend` | DeepVariant runtime |
@@ -181,12 +219,16 @@ python3 scripts/benchmark.py work/dv_ref/model.dvw --tasks 4 --windows 6 --out w
 ### `scripts/run_local_epoch.py`
 
 Two epochs on a MockChain with real DeepVariant and adversarial miners (copy, NaN, wrong key, hash
-mismatch, near-copy, duplicate). Prints `LOCAL_EPOCH_OK` when every check holds.
+mismatch, near-copy, duplicate), an owner validator (uid 0) that evaluates and a follower that copies
+its weights. Prints `LOCAL_EPOCH_OK` when every check holds, including that the follower ends with the
+owner's weight vector.
 
 | flag | meaning |
 |---|---|
 | `--workdir` | scratch dir (default `work/local`) |
-| `--windows` | windows per task |
+| `--component` | `sv` (default) or `rd` |
+| `--windows` | `sv`: windows per task |
+| `--patients` | `rd`: patients per task (default 4) |
 | `--fresh` | wipe the workdir first |
 | `--model` | the strong `.dvw` (e.g. `work/dv_ref/model.dvw`) |
 | `--weak` | optional weaker fine-tune `.npz` |
@@ -292,7 +334,8 @@ The rootfs from `pull_image.py` (chroot) or the pinned image digest (docker). Se
 ### Not used
 
 Delly, truvari and other SV callers/matchers are not dependencies: matching is reimplemented in
-`niome/scoring/`. A `tools/delly_*` directory left from earlier experiments can be deleted.
+`niome/components/sv/scoring/`. bcftools and samtools are not needed either: `rd` uses pysam
+(sort, index, fixmate, markdup, a read pileup for QC). A `tools/delly_*` directory left from earlier experiments can be deleted.
 
 ---
 
@@ -306,4 +349,7 @@ Delly, truvari and other SV callers/matchers are not dependencies: matching is r
 | `NIOME_REF` | `resources/cache/GRCh38.fa.gz` | `run_bench.sh` reference |
 | `NIOME_KEY_SOURCES` | unset | comma-separated validator key URLs for `niome-miner seal` (overridden by `--key-source`) |
 | `NIOME_SLOW` | unset | `=1` enables the real-DeepVariant test in `pytest` |
+| `NIOME_RD_WORKERS` | 4 | `rd` build: patients rendered in parallel (does not change the task) |
+| `NIOME_RD_THREADS` | set per worker | `rd` build: minimap2 / sort threads per patient (does not change the task) |
+| `NIOME_RD_MM2_SLOTS` | from free memory | `rd` build: minimap2 processes at once on the host (each holds the 8.7 GB index, ~11 GB RSS; shared across builds through lock files in `resources/rd/.locks`) |
 | `DV_RUNFILES` | auto: `/opt/dvrun/runfiles`, unpacked from `call_variants.zip` | `dvtools.py` inside the image |

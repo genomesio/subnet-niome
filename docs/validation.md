@@ -2,7 +2,13 @@
 
 This page covers how a submission goes from an on-chain commitment to a score (Part A), how an
 epoch decides the king and sets weights (Part B), and every parameter (Part C). Given the chain
-state, everything is deterministic, so honest validators agree.
+state, everything is deterministic.
+
+Only the subnet owner's validator (`--role owner`, the hotkey of `EpochSpec.owner_uid`) builds tasks and
+evaluates submissions; every other validator is a follower that copies the owner's on-chain weights (B.5).
+The task itself is built and scored by a **task component** (`niome/components/<name>/`, selected by
+`ComponentSpec`; the contract is in `niome/components/SKILL.md`). Protocol v6 ships two: `sv` (simulated
+structural variants, the v4 task) and `rd` (rare-disease panel on real 1000 Genomes reads), the default.
 
 ## Part A: from commitment to score
 
@@ -75,34 +81,31 @@ model becomes king.
 
 ### A.3 Evaluation (`validator/evaluate.py`, `dv/runtime.py`)
 
-1. The task comes from `tasks/source.get_task`: either a local build from the seed, or the
-   owner's committed task (Part B.2).
-2. Candidates are built **once** per task. Protocol v4 (`DVSpec.candidates = "anchored"`, the
-   default) uses the task's own `private/candidates.vcf.gz`: every planted SV as an exact allele
-   plus hard decoys ([benchmark.md](benchmark.md) §1.5). `make_examples --variant_caller
-   vcf_candidate_importer` turns them into pileup examples, with calling-mode flags and
-   `regions.bed`. The examples are filtered to SV-sized sites: an ALT that changes the length by
-   ≥ `MatchParams.sizefilt` (30 bp), or an explicit inversion. Whole sites are kept, so
-   multi-allelic genotyping is unchanged.
-
-   Two other candidate sources exist, and choosing either is a protocol change:
-   - `"discover"`: `genome/discover.py` proposes SV candidates from the public BAM and the
-     reference only (CIGAR indels, split reads, and local assembly at clipped breakpoints,
-     [benchmark.md](benchmark.md) §1.4), and `make_examples` imports them.
-   - `"dv"`: restores the stock DeepVariant caller.
-3. For each model (base, defending king, valid challengers):
+1. The task comes from `tasks/source.get_task`: the configured component builds it from the epoch's
+   seed (Part B.2). Its `task.json` lists the samples (BAM, regions, sex) and the **call mode**.
+2. `make_examples` runs **once per sample** and is shared by every model:
+   - `anchored` (`sv`): only at the task's private candidates (`private/candidates.vcf.gz`: every
+     planted SV as an exact allele plus hard decoys, [benchmark.md](benchmark.md) §1.5), via
+     `--variant_caller vcf_candidate_importer`, filtered to SV-sized sites (an ALT that changes the
+     length by ≥ `call_options.min_len`, 30 bp, or an explicit inversion; whole sites are kept).
+   - `standard` (`rd`): DeepVariant's own candidates, `make_examples --mode calling` with the WGS
+     model's `model.example_info.json` and `--nocall_small_model_examples`; male samples get
+     `--haploid_contigs chrX,chrY --par_regions_bed` (GRCh38 PARs).
+3. For each model (base, defending king, valid challengers) and each sample:
    - `dvtools npz2ckpt` rebuilds DeepVariant's InceptionV3 and assigns the weights.
    - `call_variants` runs with `--batch_size 32`, `TF_USE_LEGACY_KERAS=1`,
      `TF_ENABLE_ONEDNN_OPTS=0` and fixed threads.
-   - `postprocess_variants` writes the VCF.
-   - An empty candidate set gives a header-only VCF.
-4. Scoring uses `scoring.metrics.evaluate`: truvari-equivalent matching, per-window,
-   per-stratum counts ([scoring.md](scoring.md)).
+   - `anchored`: `dvtools cvo2vcf` writes each candidate's most likely genotype (argmax);
+     `standard`: `postprocess_variants` (same ploidy flags).
+   - An empty example set gives a header-only VCF.
+4. The component's `evaluate` turns the per-sample VCFs into integer counts `(units, ...)`; axis 0
+   (windows for `sv`, patients for `rd`) is the unit the king bootstrap resamples. `score` maps the
+   summed counts to the composite in [0, 1] ([benchmark.md](benchmark.md)).
 5. Identical scored output to a higher-priority model gives `copy-output`. A challenger with no
-   calls in the scored regions gives `empty`. A DeepVariant failure gives `run`.
+   calls in the scored regions gives `empty`. A malformed call set or a DeepVariant failure gives `run`.
 
-A model takes about a minute: about 30 s for `call_variants` on a 24-window task, plus about
-85 s once per task for the shared `make_examples`.
+`sv`: a model takes about a minute (about 30 s for `call_variants` on a 24-window task, plus about 85 s
+once per task for the shared `make_examples`). `rd`: about 3 minutes for 2 patients (examples and stock DeepVariant).
 
 ## Part B: the epoch
 
@@ -140,10 +143,15 @@ with the parameters, the locked extensions and the current/next windows. Miners 
 Validators evaluate epoch `e` once `seed(e)` exists. This is the only format: the v2 realtime
 FIFO queue was removed (it is still in git history, `af9b24a`).
 
-### B.2 Task source (`tasks/source.py`)
+### B.2 Task source (`tasks/source.py`, `niome/components/`)
 
-- **Task source** : every validator builds the task from the public seed. Resources are pinned
-  by sha256, minimap2 is pinned to 2.28-r1209, and alignment uses windows mode.
+The owner's validator builds the task with the configured component (`ComponentSpec.name`, params merged
+over the component's defaults) from `task_seed(block_hash(seed(e)), e, PROTOCOL_VERSION)`. The
+component checks its pinned inputs first (`verify_resources`: sha256 of every resource, minimap2
+2.28-r1209). A build in the task directory is reused only if its `source.json` matches the seed, the
+component, its version and the params hash. The task digest (sha256 of the deterministic tar of the files
+in `files.json`) is published in the epoch board with the component, version and params hash, so anyone
+can rebuild the task from the seed and check it. `private/` is deleted at the end of the epoch.
 
 ### B.3 Decision (`validator/king.py`)
 
@@ -156,7 +164,8 @@ FIFO queue was removed (it is still in git history, `af9b24a`).
 - The best valid challenger (ties: the defending king first, then the earliest first-seen) takes
   the crown iff
   `composite(challenger) − composite(king) ≥ margin` **and** the 2.5% quantile of a paired
-  window bootstrap (`bootstrap_reps`, RNG seeded from the task seed) is > 0.
+  bootstrap over the task's units (axis 0 of the counts: windows for `sv`, patients for `rd`;
+  `bootstrap_reps`, RNG seeded from the task seed) is > 0.
 - An invalid king loses to the best valid challenger. If there is none, base reclaims the crown.
 - Only the new king's weights are published (`publish_king`). Nothing else ever leaves the
   validator.
@@ -174,7 +183,19 @@ to a new hotkey earns nothing.
 - Weights are re-asserted every `weights_interval_blocks`. A failed epoch keeps the previous
   weights.
 
-### B.5 Robustness (`validator/neuron.py`)
+### B.5 Validator roles (`validator/neuron.py`)
+
+- `--role owner` (the hotkey of `owner_uid`; the validator warns otherwise): advertises the envelope
+  key, runs the epochs (B.1–B.4), publishes, and sets weights. Miners seal envelopes to the owner's key
+  only.
+- `--role follower` (default): needs no DeepVariant, resources, key or public directory. Each poll it
+  reads the owner's weight row on chain (`Chain.weights_of(owner hotkey, block)`) and the block it was
+  set at (`last_weights_block`), resolves the row's uids to hotkeys with the metagraph **at that block**,
+  maps them to the current uids by hotkey (a deregistered hotkey's share goes to the owner uid; an empty
+  row burns to the owner uid), and sets the same weights. It copies whenever the owner's row changes and
+  re-asserts at least every `weights_interval_blocks` (`state.followed_block`).
+
+### B.6 Robustness (`validator/neuron.py`)
 
 - Every chain call is guarded. An RPC error skips the poll and never kills the loop.
 - An epoch that raises counts one attempt; after `max_attempts` (3) it is skipped and weights
@@ -223,16 +244,23 @@ to a new hotkey earns nothing.
 | `root` | `$NIOME_DV_ROOT` or `/opt/dv-root` | chroot rootfs |
 | `image` | `google/deepvariant:1.10.0@sha256:962e…ecbe6` | pinned image (docker backend) |
 | `batch_size` | 32 | `call_variants` batch (1,024 is OOM-killed in 1 GB) |
-| `min_len` | 30 | SV-sized candidate filter |
-| `candidates` | `anchored` | candidate source: `anchored` (v4: the task's truth + decoy candidates), `discover` (`genome/discover.py`, imported into `make_examples`) or `dv` (stock caller) |
-| `postprocess` | `argmax` | v4: each candidate's genotype is the model's most likely one, written by `dvtools cvo2vcf`; `dv` runs `postprocess_variants`, which forces `./.` wherever DeepVariant counted no reads for the allele (AD = 0, e.g. long insertions) whatever the model predicts |
 | `threads` | 1 | TF intra-op threads |
 | `timeout_s` | 3,600 | per DeepVariant command |
 
-`MatchParams` and `ScoreWeights` are documented in [benchmark.md](benchmark.md).
-Changing any of them, the pinned resources, minimap2, or the DeepVariant image is a protocol change
-and must bump `PROTOCOL_VERSION` (now 3). Any spec can be overridden with `--config cfg.json`
-(e.g. `{"epoch": {"extensions": [[1, 3600, 0]]}}` to keep epoch 1's submissions open 12 h longer, or
-`{"fee": {"address": "5...", "from_epoch": 40}}`), but all validators must use the same values.
+The call mode and its options (`anchored` with `min_len` 30 and argmax genotypes for `sv`, `standard`
+for `rd`) are part of the task (`task.json`), not of `DVSpec`.
+
+| `ComponentSpec` field | default | meaning |
+|---|---|---|
+| `name` | `rd` | task component (`rd`, `sv`) |
+| `params` | `{}` | overrides of the component's params (merged recursively; unknown keys are refused) |
+
+The params of each component are documented in [benchmark.md](benchmark.md) (`sv`: `task`, `match`,
+`weights`; `rd`: `design`, `controls`, `stress`, `qc`, `scoring`). Changing the component, its version or params, the
+pinned resources, minimap2, or the DeepVariant image is a protocol change and must bump
+`PROTOCOL_VERSION` (now 6, commitments `svs6|…`). Any spec can be overridden with `--config cfg.json`
+(e.g. `{"component": {"name": "rd", "params": {"design": {"n_patients": 16}}}}`,
+`{"epoch": {"extensions": [[1, 3600, 0]]}}` to keep epoch 1's submissions open 12 h longer, or
+`{"fee": {"address": "5...", "from_epoch": 40}}`).
 
 See also the [docs index](README.md).
