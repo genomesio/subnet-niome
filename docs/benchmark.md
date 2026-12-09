@@ -248,13 +248,45 @@ any seed of their own. There is no train/eval split and no public window list.
    Every window is then placed with the round seed: the tract starts a uniform `[min_edge_bp,
    window_bp − min_edge_bp − tract]` into a `window_bp` (2 kb) window, so the planted site cannot be read
    off the regions given to the caller.
+
+   **Stress mutations** (`stress.py::stress_variant`, `linked_rows`). What is planted at a stress window
+   depends on its context. Every variant is written left-aligned (shifted as far left as it can go, the way
+   callers report an indel in a repeat), so the truth matches the call exactly.
+
+   | context | tract (validated in `_feature` against the reference) | planted mutation |
+   |---|---|---|
+   | `homopolymer` | the whole run of one base, 7–20 bp, no N | one base added or removed (`+1 unit` / `-1 unit`), anchored on the base just before the run |
+   | `str` | a perfect 2–4 base unit repeated, ≤ 40 bp, ≥ 2 full copies | one unit added or removed, same anchor |
+   | `segdup` | a 200 bp stretch inside an interval ≥ 400 bp, no N, ≥ 3 different bases | one SNV (single-letter change) at a seeded position of the stretch, to a seeded other base |
+   | `low_mappability` | as `segdup` | as `segdup` |
+
+   - **Direction of a repeat indel.** With `sites = population` the window fixes it: insertion or deletion,
+     drawn in proportion to how often 1000 Genomes people carry each (`direction`, `population_af` in
+     `private/stress_windows.json`). Without population sites it is a seeded coin flip.
+   - **Linked variants.** A repeat indel carries the real carrier's neighbours (`linked`, within 50 bp,
+     certainly in cis as above). They are planted as extra members of the same stress unit
+     (`STRESS_<pid>_<k>_L<i>`) on the same chromosome copy, so the unit is correct only if every member is
+     called. Neighbours that touch the edited bases, symbolic alleles and changes ≥ 50 bp are not copied, and
+     copied neighbours never overlap each other.
+   - **SNV spacing.** A stress SNV is never within 50 bp of another planted variant of the patient
+     (100 seeded tries, else another window of the context is tried).
 3. **Design** (`design.py`, the only stage that writes truth). Per patient: a type (affected, carrier,
    null, decoy; `design.type_mix` or fixed `type_counts`), a gene and its alleles (catalogue units,
    rule-generated novel frameshifts in coding exons, hom / compound het in trans / hemizygous / het by
    inheritance), a base person not carrying the planted alleles (ancestry-plausible from the allele's
    observed populations), two control SNVs in the round's control regions (never within 20 bp of the
-   base's own variants), `design.stress.per_patient` stress
-   variants (only where the base itself is reference), a depth in `depth_band`. The base's own catalogue
+   base's own variants), `design.stress.per_patient` (8) stress
+   units (see the next paragraph), a depth in `depth_band`.
+
+   **Stress units per patient.** A patient gets stress units with probability `patient_share` (1.0). The
+   contexts are taken in turn (homopolymer, low_mappability, segdup, str, then again), so 8 units give two per
+   context; each pick is a seeded window of that context the patient has not used yet. The base person must be
+   reference (carry no variant of their own, per the 1000 Genomes calls) where the change goes: for a repeat
+   indel only at the edited bases (the anchor and one unit; real indels often have neighbours), for an SNV
+   window anywhere in the tract ± 20 bp. A window that fails is replaced by another of the same context; if
+   none is left the unit is skipped and `design_report.md` notes it. Linked variants the base already carries
+   are left out of the unit (they are the base's own allele). A unit is homozygous (on both chromosome
+   copies) with probability `hom_share` (0.25), otherwise heterozygous on one seeded copy. The base's own catalogue
    alleles enter the truth (`natural`), and the patient type is recomputed from the final genotype.
    Probe sites (catalogue positions where the patient is reference) and, for decoys, sham sites are
    recorded for false alarms. Bases are unique within a round; there is no cross-round state.
@@ -266,7 +298,7 @@ any seed of their own. There is no train/eval split and no public window list.
    fixmate, sort, markdup; the BAM's `@PG` lines are replaced by one fixed line. A control BAM (same
    reads, no edits) is rendered for QC only.
 5. **QC** (`qc.py`): E1 every planted allele has ≥ `k_min_reads` supporting reads and a hom/hemi allele
-   leaves ≤ 1 reference read; E2 outside planted sites the patient's variant sites (read pileup) equal the
+   leaves ≤ 1 reference read (a stress allele that fails E1 is made unscored instead of failing the patient); E2 outside planted sites the patient's variant sites (read pileup) equal the
    control's; E3 insert size, MAPQ0, soft-clip and duplicate rates within `e3_max_relative_change`;
    E5 stress sites where the control shows a variant within 25 bp are unscored; E6 catalogue alleles the
    base's own reads carry but the truth lacks fail the patient when they could change the diagnosis.
