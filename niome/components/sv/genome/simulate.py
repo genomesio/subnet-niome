@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..config import TaskSpec
+from ..spec import TaskSpec
 
 _LUT = np.zeros(256, np.uint8)
 for a, b in zip(b"ACGTN", b"TGCAN"):

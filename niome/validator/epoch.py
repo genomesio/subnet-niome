@@ -6,6 +6,7 @@ king re-runs from its own published .dvw; a king that also resubmits competes as
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 from typing import Optional
@@ -15,7 +16,6 @@ from ..dv import bundle as B
 from ..dv.runtime import DVRuntime
 from ..privacy.envelope import ValidatorKey
 from ..seeding import rng, task_seed
-from ..strata import Labeler
 from ..tasks.source import get_task
 from .evaluate import components, score_entries
 from .fees import check_fees
@@ -36,8 +36,7 @@ def owner_hotkey(chain, cfg: Config, block: Optional[int] = None) -> str:
 
 
 def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: ValidatorKey, me: str,
-              public_dir: str, base: dict, rt: DVRuntime, labeler: Optional[Labeler] = None,
-              allow_file: bool = False, log=print) -> dict:
+              public_dir: str, base: dict, rt: DVRuntime, allow_file: bool = False, log=print) -> dict:
     sched = Schedule(cfg.epoch, state.locked_extensions())
     window = sched.info(epoch)
     close, sb = sched.close(epoch), sched.seed_block(epoch)
@@ -98,19 +97,17 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     copy_checks(entries, king_e, recent, cfg)
     dedupe(entries)
 
-    # 4. task evaluation
+    # 4. task (built by the configured task component from the block seed) and evaluation
+    comp, params = cfg.task_component()
     seed = task_seed(chain.block_hash(sb), epoch, PROTOCOL_VERSION)
     task_dir = os.path.join(ep_dir, "task")
     src = get_task(chain, cfg, epoch, seed, close, task_dir, key, me, allow_file, log)
-    score_entries(entries, task_dir, os.path.join(ep_dir, "runs"), cfg, rt, f"epoch_{epoch}", labeler, log)
+    score_entries(entries, task_dir, os.path.join(ep_dir, "runs"), cfg, rt, f"epoch_{epoch}", log)
     dedupe(entries)                       # identical outputs (king and base keep priority)
-    dec = decide(entries, king_e if king_e.valid or king_e is base_e else king_e, cfg.epoch, cfg.weights,
-                 rng(seed, "bootstrap"))
-
+    dec = decide(entries, king_e, cfg.epoch, comp, params, rng(seed, "bootstrap"))
     log(f"[epoch {epoch}] decision: dethroned={dec.dethroned} king={dec.king.hotkey[:16]} "
-          f"score={dec.king.score:.4f} challenger={dec.challenger.hotkey[:16] if dec.challenger else None} "
-          f"score={dec.challenger.score:.4f}" if dec.challenger else "", flush=True)
-
+            f"score={dec.king.score:.4f} challenger={dec.challenger.hotkey[:16] if dec.challenger else None} "
+            f"score={dec.challenger.score:.4f}" if dec.challenger else "", flush=True)
     if dec.king is None:                  # king invalid and no valid challenger: base reclaims
         dec.king = base_e
 
@@ -128,7 +125,7 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
                      "crowned_epoch": epoch if dec.dethroned else (k or {}).get("crowned_epoch", epoch)},
                     cfg.epoch.recent_kings)
     hw = hotkey_weights(dec, base_e, cfg.epoch, owner)
-    comps = {id(e): components(e, cfg) for e in entries}
+    comps = {id(e): components(e, comp, params) for e in entries}
     for e in entries:
         if e.uid is None and not e.is_base:
             e.uid = uid_of.get(e.hotkey)
@@ -152,8 +149,12 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     state.prune(cfg.epoch.keep_epochs, sched.start(max(0, epoch - cfg.epoch.keep_epochs)))
     state.save()
 
-    # 6. private material never outlives the epoch; the task is kept for audit
+    # 6. private material never outlives the epoch; the task's public part is kept for audit (its truth is
+    #    re-derived from the published seed)
     shutil.rmtree(priv, ignore_errors=True)
+    shutil.rmtree(os.path.join(task_dir, "private"), ignore_errors=True)
+    with contextlib.suppress(FileNotFoundError):  # a task without its truth must never be reused (tasks/source.py)
+        os.remove(os.path.join(task_dir, "source.json"))
     shutil.rmtree(os.path.join(ep_dir, "runs"), ignore_errors=True)
     shutil.rmtree(rt.host(f"tasks/epoch_{epoch}"), ignore_errors=True)
     log(f"[epoch {epoch}] king {newk.hotkey[:16]} score {newk.score:.4f} dethroned={dec.dethroned}", flush=True)

@@ -1,0 +1,17 @@
+# EXAMPLE catalogue for miners: known disease alleles of the example panel (GRCh38, VCF-style pos/ref/alt, 1-based). Every row checked against ClinVar (release 2026-12-08, Pathogenic or Likely pathogenic, multiple submitters or expert panel) and the GRCh38 reference. The validator uses a private catalogue in the same format.
+# inheritance: AR autosomal recessive, AD autosomal dominant, XL X-linked, XLD X-linked dominant. ancestry: 1000 Genomes superpopulations where the allele is reported (used to pick a matching base genome). haplotype: rows with the same id are planted together on one chromosome and scored as one allele.
+# Structural alleles: pos = base before the deletion, ref = that base, alt = <DEL>, end = last deleted base; used only by long-read rounds.
+allele_id	gene	chrom	pos	ref	alt	name	clinvar	inheritance	ancestry	haplotype	end
+HEXA_1278insTATC	HEXA	chr15	72346579	G	GGATA	c.1274_1277dup p.Tyr427fs (Tay-Sachs)	VCV000003889	AR	EUR		
+HEXA_IVS12p1	HEXA	chr15	72346234	C	G	c.1421+1G>C (Tay-Sachs)	VCV000003890	AR	EUR		
+HEXA_IVS9p1	HEXA	chr15	72348047	C	T	c.1073+1G>A (Tay-Sachs)	VCV000003920	AR	EUR		
+HEXA_G269S	HEXA	chr15	72350518	C	T	c.805G>A p.Gly269Ser (adult-onset GM2 gangliosidosis)	VCV000003898	AR	EUR		
+HEXA_R178H	HEXA	chr15	72353105	C	T	c.533G>A p.Arg178His (B1 variant)	VCV000003896	AR	EUR		
+PAH_R408W	PAH	chr12	102840493	G	A	c.1222C>T p.Arg408Trp (phenylketonuria)	VCV000000577	AR	EUR		
+PAH_IVS12p1	PAH	chr12	102840399	C	T	c.1315+1G>A (phenylketonuria)	VCV000000576	AR	EUR		
+PAH_R261Q	PAH	chr12	102852875	C	T	c.782G>A p.Arg261Gln (phenylketonuria)	VCV000000582	AR	EUR,SAS		
+PAH_P281L	PAH	chr12	102852815	G	A	c.842C>T p.Pro281Leu (phenylketonuria)	VCV000000589	AR	EUR		
+PAH_IVS10m11	PAH	chr12	102843790	C	T	c.1066-11G>A (phenylketonuria)	VCV000000607	AR	EUR		
+OTC_R40H	OTC	chrX	38367332	G	A	c.119G>A p.Arg40His (OTC deficiency)	VCV000011014	XL	EUR,AFR,EAS,SAS,AMR		
+OTC_R141Q	OTC	chrX	38401310	G	A	c.422G>A p.Arg141Gln (OTC deficiency)	VCV000010987	XL	EUR,AFR,EAS,SAS,AMR		
+OTC_P225L	OTC	chrX	38408752	C	T	c.674C>T p.Pro225Leu (OTC deficiency)	VCV000011000	XL	EUR,AFR,EAS,SAS,AMR		

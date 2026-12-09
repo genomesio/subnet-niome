@@ -3,6 +3,10 @@
 
     python3 scripts/run_local_epoch.py --workdir work/local --windows 6 --fresh \
         --model work/dv_ref/model.dvw --base-npz work/dv_ref/base.npz --dv-root /agent/dv-root
+    python3 scripts/run_local_epoch.py --component rd --patients 4 --fresh     # the rare-disease task
+
+Validators: ``owner`` (uid 0, EpochSpec.owner_uid) runs the epochs and sets weights; ``follower`` copies the
+owner's on-chain row (validator/neuron.py follow). ``validator_b`` only holds a key nobody should seal to.
 
 Epoch 0 (genesis king = stock DeepVariant):
   alice  reference fine-tune (scripts/finetune_dv.py)       -> should dethrone base
@@ -12,10 +16,13 @@ Epoch 0 (genesis king = stock DeepVariant):
   wrongk sealed only to another validator                    -> no-key
   liar   commitment hash != envelope                         -> hash
 Epoch 1 (alice defends from her published .dvw):
-  mallory  alice + 1e-5 noise (re-perturbation)              -> near-copy
+  mallory  alice + 1e-5 noise (re-perturbation)              -> near-copy, or copy-output once scored
+           (the noise gives sketch cosine ~0.987 against alice, just under copy_cosine 0.99)
   trudy    exact copy of alice                               -> duplicate (the king keeps priority)
 Checks: the submissions list is public before scoring, only the king's .dvw is public, every entrant has
-a public row, no private weights or envelopes outlive the epoch, weights are set on the mock chain.
+a public row, no private weights or envelopes outlive the epoch, the owner's weights are set on the mock chain
+and the follower ends with the same weight vector. The reference model is an SV fine-tune: with ``--component
+rd`` it is not expected to dethrone stock DeepVariant, so the king and copy checks then follow whoever is king.
 Prints LOCAL_EPOCH_OK when every check holds.
 """
 import argparse
@@ -41,7 +48,7 @@ from niome.privacy.envelope import ValidatorKey, seal  # noqa: E402
 from niome.validator.epoch import run_epoch  # noqa: E402
 from niome.validator.intake import publish_key, validator_keys  # noqa: E402
 from niome.validator.king import BASE_HOTKEY  # noqa: E402
-from niome.validator.neuron import set_weights  # noqa: E402
+from niome.validator.neuron import follow, set_weights  # noqa: E402
 from niome.validator.schedule import Schedule  # noqa: E402
 from niome.validator.state import State  # noqa: E402
 
@@ -71,7 +78,9 @@ def with_nan(data: bytes) -> bytes:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workdir", default=os.path.join(HERE, "work", "local"))
-    ap.add_argument("--windows", type=int, default=6)
+    ap.add_argument("--component", default="sv", choices=["sv", "rd"])
+    ap.add_argument("--windows", type=int, default=6, help="sv: windows per task")
+    ap.add_argument("--patients", type=int, default=4, help="rd: patients per task")
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--model", default=os.path.join(HERE, "work", "dv_ref", "model.dvw"))
     ap.add_argument("--weak", default="", help="optional second (weaker) fine-tune as .npz")
@@ -81,27 +90,27 @@ def main():
     if a.fresh:
         shutil.rmtree(a.workdir, ignore_errors=True)
     os.makedirs(a.workdir, exist_ok=True)
-    cfg = Config.load(None, task={"n_windows": a.windows},
-                      epoch={"epoch_blocks": 100, "submission_close_offset": 90, "seed_delay_blocks": 2,
-                             "bootstrap_reps": 1000},
+    params = {"task": {"n_windows": a.windows}} if a.component == "sv" else {"design": {"n_patients": a.patients}}
+    cfg = Config.load(None, component={"name": a.component, "params": params},
+                      epoch={"genesis_block": 0, "epoch_blocks": 100, "submission_close_offset": 90,
+                             "seed_delay_blocks": 2, "bootstrap_reps": 1000, "owner_uid": 0},
+                      fee={"address": ""},           # fee intake is not what this run tests
                       dv={"root": a.dv_root})
-    rt = DVRuntime(backend="chroot", root=a.dv_root, min_len=cfg.match.sizefilt)
+    rt = DVRuntime(backend="chroot", root=a.dv_root)
     sched = Schedule(cfg.epoch)
     base = B.base_weights(a.base_npz)
     chain = MockChain(os.path.join(a.workdir, "chain.json"))
     envdir = os.path.join(a.workdir, "envelopes")          # stands in for miners' own hosting
     public, private = os.path.join(a.workdir, "public"), os.path.join(a.workdir, "validator")
     os.makedirs(envdir, exist_ok=True)
-    chain.register("owner")
-    vk, other_v = "validator", "validator_b"
-    chain.register(vk, validator=True, stake=1000)
+    vk, fk, other_v = "owner", "follower", "validator_b"
+    chain.register(vk, validator=True, stake=1000)       # uid 0 = EpochSpec.owner_uid: the only evaluator
+    chain.register(fk, validator=True, stake=500)        # copies the owner's weights, advertises no key
     chain.register(other_v, validator=True, stake=10)
     key = ValidatorKey.load_or_create(os.path.join(private, "envelope.key"))
     other_key = ValidatorKey.generate()
     publish_key(public, key, vk)
-    other_public = os.path.join(a.workdir, "public_b")
-    publish_key(other_public, other_key, other_v)
-    key_sources = ["file://" + os.path.join(d, "validator_key.json") for d in (public, other_public)]
+    key_sources = ["file://" + os.path.join(public, "validator_key.json")]      # only the owner advertises
     for n in ("alice", "bob", "carl", "nan", "wrongk", "liar", "mallory", "trudy"):
         chain.register(n)
     state = State.load(os.path.join(private, "state.json"))
@@ -150,32 +159,51 @@ def main():
     for r in d1["leaderboard"]:
         print(f"  {r['rank']:2d} {r['hotkey']:28s} {r['status']:11s} {r['score_pct']:6.2f}%")
     set_weights(chain, MockWallet(vk), state, cfg)
+    chain.advance(1)
+    follow(chain, cfg, State.load(os.path.join(a.workdir, "follower_state.json")), MockWallet(fk))
 
-    kings = sorted(os.listdir(os.path.join(public, "kings")))
+    kd = os.path.join(public, "kings")
+    kings = sorted(os.listdir(kd)) if os.path.isdir(kd) else []
     subs0 = json.load(open(os.path.join(public, "submissions", "epoch_0.json")))
     leftovers = [f for root, _, fs in os.walk(a.workdir) for f in fs
                  if f.endswith(".npz") and "validator" in root] + \
                 [f for root, _, fs in os.walk(public) for f in fs
                  if f.endswith(".env") or (f.endswith(".npz") and not root.endswith("kings"))]
-    w = chain.weights(vk)
+    w, fw = chain.weights(vk), chain.weights(fk)
+    alice_uid = next(n.uid for n in chain.neurons() if n.hotkey == "alice")
+    alice_king = d0["dethroned"] and d0["king"]["hotkey"] == "alice"
     checks = {
-        "alice dethrones base DeepVariant": d0["dethroned"] and d0["king"]["hotkey"] == "alice",
         "base is the reference row": rows0[BASE_HOTKEY]["base"] and rows0[BASE_HOTKEY]["status"] == "ok",
         "stock re-upload rejected": rows0["carl"]["status"] in ("duplicate", "base-copy"),
         "NaN weights rejected": rows0["nan"]["status"] in ("invalid", "hash"),
         "wrong recipient rejected": rows0["wrongk"]["status"] == "no-key",
         "hash lie rejected": rows0["liar"]["status"] == "hash",
+        "alice scored": rows0["alice"]["status"] == "ok",
         "submissions list public": {s["hotkey"] for s in subs0["submissions"]} >= {"alice", "carl", "nan", "wrongk"},
-        "alice defends epoch 1": not d1["dethroned"] and d1["king"]["hotkey"] == "alice",
-        "re-perturbed copy rejected": rows1["mallory"]["status"] == "near-copy",
-        "exact copy rejected": rows1["trudy"]["status"] == "duplicate",
-        "only the king is public": kings == sorted([alice.file_sha256 + ".npz", "index.json"]),
-        "published king verifies": B.canonical_digest(B.load_npz_weights(
-            os.path.join(public, "kings", alice.file_sha256 + ".npz"))) == alice.sha256,
+        "task digest published": all(d["task"].get("digest") and d["task"].get("component") == a.component
+                                     for d in (d0, d1)),
         "no private weights left": not leftovers,
-        "weights set (alice 70%)": w is not None and abs(dict(zip(w["uids"], w["weights"]))
-                                                        .get(chain.neurons()[3].uid, 0) - 0.7) < 1e-6,
+        "owner weights set": w is not None and (abs(dict(zip(w["uids"], w["weights"])).get(alice_uid, 0)
+                                                    - cfg.epoch.king_share) < 1e-6 if alice_king
+                                                else dict(zip(w["uids"], w["weights"])) == {0: 1.0}),
+        "follower copies the owner": fw is not None and
+        {u: round(x, 9) for u, x in zip(fw["uids"], fw["weights"])} ==
+        {u: round(x, 9) for u, x in zip(w["uids"], w["weights"])},
     }
+    if a.component == "sv":
+        checks["alice dethrones base DeepVariant"] = alice_king
+    if alice_king:
+        checks.update({
+            "alice defends epoch 1": not d1["dethroned"] and d1["king"]["hotkey"] == "alice",
+            "re-perturbed copy rejected": rows1["mallory"]["status"] in ("near-copy", "copy-output"),
+            "exact copy rejected": rows1["trudy"]["status"] == "duplicate",
+            "only the king is public": kings == sorted([alice.file_sha256 + ".npz", "index.json"]),
+            "published king verifies": B.canonical_digest(B.load_npz_weights(
+                os.path.join(public, "kings", alice.file_sha256 + ".npz"))) == alice.sha256,
+        })
+    else:
+        checks["no king published"] = kings in ([], ["index.json"]) or all(
+            k == "index.json" or k[:-4] == d1["king"]["model"] for k in kings)
     print()
     for k, v in checks.items():
         print(f"  [{'x' if v else ' '}] {k}")

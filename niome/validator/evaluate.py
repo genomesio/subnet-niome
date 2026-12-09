@@ -1,75 +1,91 @@
-"""Score models on one task: make_examples once (shared), then one call_variants + postprocess per model."""
+"""Score models on one task: DeepVariant once per sample for candidate/example generation (shared), then per
+model and per sample call_variants + postprocess (task.json ``call_mode``), then the task component's
+``evaluate`` on the per-sample VCFs."""
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from typing import Optional
+from typing import Iterator, Optional
 
+from ..components.base import EvalResult, TaskComponent, read_task
 from ..config import Config
 from ..dv.runtime import DVError, DVRuntime
-from ..intervals import Intervals
-from ..scoring.metrics import composite, evaluate
-from ..scoring.vcfio import InvalidVCF, load_vcf
-from ..strata import Labeler
 from .king import Entry, priority
 
 
-def output_fingerprint(calls_path: Optional[str], regions: Intervals) -> str:
-    """Hash of the normalised scored content of a calls file (copy detection)."""
-    if not calls_path:
-        return ""
-    try:
-        svs = load_vcf(calls_path)
-    except InvalidVCF:
-        return ""
-    rows = sorted((v.chrom, v.start, v.end, v.mtype, v.size, v.gt_count) for v in svs
-                  if v.passed and regions.overlaps(v.chrom, v.start, v.end + 1))
-    return hashlib.sha256(json.dumps(rows).encode()).hexdigest() if rows else ""
+def prepare(comp: TaskComponent, params: dict, task_dir: str, rt: DVRuntime, task_name: str,
+            log: Optional[str] = None) -> tuple[dict, dict]:
+    """Stage the reference and make examples for every sample. Returns (task.json, {sample id: exchange rel})."""
+    task = read_task(task_dir)
+    rt.stage_reference(comp.reference(params))
+    rels = {s["id"]: rt.prepare_sample(task_dir, s, f"{task_name}/{s['id']}", task["call_mode"],
+                                       task.get("call_options"), log=log) for s in task["samples"]}
+    return task, rels
+
+
+def run_models(comp: TaskComponent, params: dict, task_dir: str, rt: DVRuntime, run_dir: str, task_name: str,
+               models: list[tuple[str, Optional[str]]], log: Optional[str] = None,
+               keep_calls: bool = False) -> Iterator[tuple[str, Optional[EvalResult], str]]:
+    """models: (key, npz path or None for stock DeepVariant). Yields (key, EvalResult, "") or
+    (key, None, error) when DeepVariant fails on that model. Calls are deleted unless ``keep_calls``."""
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    task, rels = prepare(comp, params, task_dir, rt, task_name, log)
+    by_id = {s["id"]: s for s in task["samples"]}
+    for key, npz in models:
+        outs = {}
+        try:
+            try:
+                model_rel = rt.install_weights(npz, key, log=log) if npz else None
+                for sid, rel in rels.items():
+                    outs[sid] = os.path.join(run_dir, f"{key[:16]}_{sid}.vcf.gz")
+                    rt.call_sample(rel, model_rel, outs[sid], task["call_mode"], by_id[sid], log=log)
+            except (DVError, OSError) as ex:
+                yield key, None, f"DeepVariant failed: {ex}"
+                continue
+            try:
+                ev = comp.evaluate(task_dir, outs, params)
+            except Exception as ex:  # noqa: BLE001  a component bug on one model must not fail the epoch
+                yield key, None, f"evaluate failed: {type(ex).__name__}: {ex}"
+                continue
+            yield key, ev, ""
+        finally:
+            if npz:
+                rt.remove_model(key)
+            if not keep_calls:
+                for f in outs.values():
+                    for x in (f, f + ".tbi"):
+                        if os.path.exists(x):
+                            os.remove(x)
 
 
 def score_entries(entries: list[Entry], task_dir: str, run_dir: str, cfg: Config, rt: DVRuntime,
-                  task_name: str, labeler: Optional[Labeler] = None, log=print) -> None:
-    conf = os.path.join(task_dir, "private", "confident.bed")
-    truth = os.path.join(task_dir, "private", "truth.vcf.gz")
-    regions = Intervals.read_bed(conf)
-    if labeler is None:
-        labeler = Labeler.from_paths(cfg.paths, chroms=regions.chroms())
-    os.makedirs(run_dir, mode=0o700, exist_ok=True)
-    dvlog = os.path.join(run_dir, "dv.log")
-    rt.stage_reference(cfg.paths.reference)
-    task_rel = rt.prepare_task(task_dir, task_name, log=dvlog)
-    done: set[str] = set()
+                  task_name: str, log=print) -> None:
+    comp, params = cfg.task_component()
+    todo, done = [], set()
     for e in sorted(entries, key=priority):
-        if not e.valid or e.model_hash in done:
+        if e.valid and e.model_hash not in done:
+            done.add(e.model_hash)
+            todo.append(e)
+    by_key = {e.model_hash[:24]: e for e in todo}
+    models = [(k, None if e.is_base else e.npz_path) for k, e in by_key.items()]
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    for key, ev, err in run_models(comp, params, task_dir, rt, run_dir, task_name, models,
+                                   log=os.path.join(run_dir, "dv.log")):
+        e = by_key[key]
+        if ev is None:
+            e.fail("run", err)
             continue
-        done.add(e.model_hash)
-        out = os.path.join(run_dir, e.model_hash[:16] + ".vcf.gz")
-        key = e.model_hash[:24]
-        try:
-            try:
-                model_rel = None if e.is_base else rt.install_weights(e.npz_path, key, log=dvlog)
-                rt.call(task_rel, model_rel, out, log=dvlog)
-            except (DVError, OSError) as ex:
-                e.fail("run", f"DeepVariant failed: {ex}")
-                continue
-            ev = evaluate(truth, out, conf, labeler, cfg.match)
-            if not ev.valid:
-                e.fail("run", ev.error)
-                continue
-            e.counts = ev.counts
-            e.output_hash = output_fingerprint(out, regions)
-            if not e.output_hash and not (e.is_base or e.is_king):
-                e.fail("empty", "no calls in scored regions")
-            log(f"[eval] {e.hotkey[:14]} {e.model_hash[:12]} calls={ev.n_calls} status={e.status}", flush=True)
-        finally:
-            rt.remove_model(key)
-            for f in (out, out + ".tbi"):
-                if os.path.exists(f):
-                    os.remove(f)
+        if not ev.valid:
+            e.fail("run", ev.error)
+            continue
+        e.counts = ev.counts
+        e.output_hash = ev.output_hash
+        if not e.output_hash and not (e.is_base or e.is_king):
+            e.fail("empty", "no calls in scored regions")
+        log(f"[eval] {e.hotkey[:14]} {e.model_hash[:12]} calls={ev.n_calls} status={e.status}", flush=True)
 
 
-def components(e: Entry, cfg: Config) -> dict:
+def components(e: Entry, comp: TaskComponent, params: dict) -> dict:
     if not e.valid or e.counts is None:
         return {}
-    return {k: float(v) for k, v in composite(e.counts.sum(0), cfg.weights)[1].items()}
+    return {k: float(v) for k, v in comp.score(e.counts.sum(0), params)[1].items()
+            if isinstance(v, (int, float)) and v is not None}

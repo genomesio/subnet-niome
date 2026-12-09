@@ -19,6 +19,10 @@ from ..config import MAX_COMMIT_BYTES
 from .base import CommitRecord, Neuron, TransferRecord
 
 
+def _active(n: dict, block: int) -> bool:
+    return n.get("registered", 0) <= block and (n.get("deregistered") is None or n["deregistered"] > block)
+
+
 class MockWallet:
     def __init__(self, hotkey: str, coldkey: Optional[str] = None):
         self.hotkey_ss58 = hotkey
@@ -57,11 +61,22 @@ class MockChain:
                  coldkey: Optional[str] = None) -> int:
         with self._state(write=True) as st:
             for n in st["neurons"]:
-                if n["hotkey"] == hotkey:
+                if n["hotkey"] == hotkey and n.get("deregistered") is None:
                     return n["uid"]
-            uid = len(st["neurons"])
+            uid = 1 + max((n["uid"] for n in st["neurons"]), default=-1)
             st["neurons"].append({"uid": uid, "hotkey": hotkey, "validator_permit": validator, "stake": stake,
                                   "registered": st["block"], "coldkey": coldkey or default_coldkey(hotkey)})
+            return uid
+
+    def replace(self, uid: int, hotkey: str, validator: bool = False, stake: float = 0.0) -> int:
+        """Deregister whoever holds ``uid`` now and register ``hotkey`` in its place (reads at earlier
+        blocks still see the old holder)."""
+        with self._state(write=True) as st:
+            for n in st["neurons"]:
+                if n["uid"] == uid and n.get("deregistered") is None:
+                    n["deregistered"] = st["block"]
+            st["neurons"].append({"uid": uid, "hotkey": hotkey, "validator_permit": validator, "stake": stake,
+                                  "registered": st["block"], "coldkey": default_coldkey(hotkey)})
             return uid
 
     def advance(self, n: int = 1) -> int:
@@ -83,18 +98,21 @@ class MockChain:
             raise ValueError(f"block {block} not yet produced")
         return "0x" + hashlib.sha256(f"mockchain:{self.netuid}:{block}".encode()).hexdigest()
 
+    def state_available(self, block: int) -> bool:
+        return True
+
     def neurons(self, block: Optional[int] = None) -> list[Neuron]:
         with self._state() as st:
             b = st["block"] if block is None else block
             return [Neuron(n["uid"], n["hotkey"], n["validator_permit"], n["stake"])
-                    for n in st["neurons"] if n.get("registered", 0) <= b]
+                    for n in st["neurons"] if _active(n, b)]
 
     def commit(self, wallet, data: str, channel: int = 0) -> None:
         hk = wallet.hotkey_ss58
         if len(data.encode()) > MAX_COMMIT_BYTES:
             raise ValueError("commitment too large")
         with self._state(write=True) as st:
-            if not any(n["hotkey"] == hk for n in st["neurons"]):
+            if not any(n["hotkey"] == hk and _active(n, st["block"]) for n in st["neurons"]):
                 raise PermissionError("hotkey not registered")
             st["commitments"].setdefault(str(channel), {}).setdefault(hk, []).append(
                 {"block": st["block"], "data": data})
@@ -103,7 +121,7 @@ class MockChain:
         """Latest commitment per hotkey as of ``block`` (default: head)."""
         with self._state() as st:
             b = st["block"] if block is None else block
-            uid = {n["hotkey"]: n["uid"] for n in st["neurons"] if n.get("registered", 0) <= b}
+            uid = {n["hotkey"]: n["uid"] for n in st["neurons"] if _active(n, b)}
             out = []
             for hk, hist in st["commitments"].get(str(channel), {}).items():
                 if hk not in uid:
@@ -119,7 +137,7 @@ class MockChain:
         if start_block > end_block:
             return []
         with self._state() as st:
-            uid = {n["hotkey"]: n["uid"] for n in st["neurons"] if n.get("registered", 0) <= end_block}
+            uid = {n["hotkey"]: n["uid"] for n in st["neurons"] if _active(n, end_block)}
             out = []
             for hk, hist in st["commitments"].get(str(channel), {}).items():
                 if hk not in uid:
@@ -133,8 +151,28 @@ class MockChain:
 
     def set_weights(self, wallet, uids, weights, version_key: int = 0) -> None:
         with self._state(write=True) as st:
-            st["weights"][wallet.hotkey_ss58] = {"block": st["block"], "uids": list(map(int, uids)),
-                                                 "weights": list(map(float, weights)), "version": version_key}
+            row = {"block": st["block"], "uids": list(map(int, uids)), "weights": list(map(float, weights)),
+                   "version": version_key}
+            st["weights"][wallet.hotkey_ss58] = row
+            st.setdefault("weights_history", {}).setdefault(wallet.hotkey_ss58, []).append(row)
+
+    def _row(self, st, hotkey: str, block: Optional[int]):
+        b = st["block"] if block is None else block
+        rows = [r for r in st.get("weights_history", {}).get(hotkey, []) if r["block"] <= b]
+        return rows[-1] if rows else None
+
+    def weights_of(self, hotkey: str, block: Optional[int] = None) -> dict[int, float]:
+        with self._state() as st:
+            r = self._row(st, hotkey, block)
+            if not r or sum(r["weights"]) <= 0:
+                return {}
+            tot = sum(r["weights"])
+            return {u: w / tot for u, w in zip(r["uids"], r["weights"]) if w > 0}
+
+    def last_weights_block(self, hotkey: str, block: Optional[int] = None) -> Optional[int]:
+        with self._state() as st:
+            r = self._row(st, hotkey, block)
+            return r["block"] if r else None
 
     def transfer(self, wallet, dest: str, amount_rao: int) -> str:
         with self._state(write=True) as st:
@@ -152,7 +190,7 @@ class MockChain:
         with self._state() as st:
             b = st["block"] if block is None else block
             return next((n.get("coldkey", default_coldkey(hotkey)) for n in st["neurons"]
-                         if n["hotkey"] == hotkey and n.get("registered", 0) <= b), None)
+                         if n["hotkey"] == hotkey and _active(n, b)), None)
 
     def weights(self, hotkey: str):
         with self._state() as st:

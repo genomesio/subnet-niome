@@ -12,7 +12,7 @@ import subprocess
 
 import pysam
 
-from ..config import MINIMAP2
+from ....config import MINIMAP2
 from .splitmerge import merge_splits
 
 
@@ -77,11 +77,11 @@ def align(fq1, fq2, out_bam, fasta: pysam.FastaFile, windows, workdir, threads=8
     os.remove(sam)
     if split_min_del > 0:
         presorted = os.path.join(workdir, "aln.sorted.bam")
-        pysam.sort("-@", str(min(threads, 4)), "-m", "128M", "-o", presorted, unsorted)
+        pysam.sort("--no-PG", "-@", str(min(threads, 4)), "-m", "128M", "-o", presorted, unsorted)
         merge_splits(presorted, out_bam, min_del=split_min_del)
         os.remove(presorted)
     else:
-        pysam.sort("-@", str(min(threads, 4)), "-m", "128M", "-o", out_bam, unsorted)
+        pysam.sort("--no-PG", "-@", str(min(threads, 4)), "-m", "128M", "-o", out_bam, unsorted)
         pysam.index(out_bam)
     os.remove(unsorted)
     return out_bam

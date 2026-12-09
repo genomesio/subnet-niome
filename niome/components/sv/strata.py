@@ -1,8 +1,9 @@
 """Labels used to stratify both truth SVs and calls (rare-disease relevance, difficult regions)."""
 from __future__ import annotations
 
-from .config import Paths, SIZE_BINS
-from .intervals import Intervals
+from ...config import Paths
+from .spec import SIZE_BINS
+from ...intervals import Intervals
 from .genome.windows import load_bed, load_clinvar
 
 RARE_PAD = 500

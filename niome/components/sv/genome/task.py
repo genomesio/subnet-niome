@@ -14,7 +14,6 @@ Private bundle (validator only):
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -23,9 +22,9 @@ import tempfile
 
 import pysam
 
-from ..config import Config, PROTOCOL_VERSION
-from ..intervals import Intervals
-from ..seeding import rng
+from ....config import PROTOCOL_VERSION
+from ....intervals import Intervals
+from ....seeding import rng
 from .align import align
 from .decoys import window_candidates
 from .discover import write_candidates
@@ -56,9 +55,9 @@ def _write_truth_vcf(path, fasta, records):
     pysam.tabix_index(path, preset="vcf", force=True)
 
 
-def build_task(seed: str, outdir: str, cfg: Config | None = None,
-               keep_fastq: bool = False, log=print) -> dict:
-    cfg = cfg or Config()
+def build_task(seed: str, outdir: str, cfg, keep_fastq: bool = False, log=print) -> dict:
+    """``cfg``: an ``SVSpec`` (task, match, paths). Writes public/ and private/; the component writes the outer
+    task.json and files.json."""
     spec, paths = cfg.task, cfg.paths
     pub = os.path.join(outdir, "public")
     priv = os.path.join(outdir, "private")
@@ -138,25 +137,6 @@ def build_task(seed: str, outdir: str, cfg: Config | None = None,
         json.dump([w.to_dict() for w in windows], fh, indent=1)
     with open(os.path.join(priv, "seed.txt"), "w") as fh:
         fh.write(seed + "\n")
-    with open(os.path.join(outdir, "task.json"), "w") as fh:
-        json.dump({**task_meta, "n_truth": len(records), "n_windows": len(windows), "candidates": n_cand,
-                   "fingerprint": cfg.task_fingerprint()}, fh, indent=1)
     log(f"[task] {tid}: {len(records)} truth SVs, candidates {n_cand} -> {outdir}", flush=True)
-    return {"task_id": tid, "outdir": outdir, "n_truth": len(records)}
-
-
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Build an niome evaluation task from a seed")
-    ap.add_argument("--seed", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--config")
-    ap.add_argument("--windows", type=int)
-    ap.add_argument("--keep-fastq", action="store_true")
-    a = ap.parse_args(argv)
-    ov = {"task": {"n_windows": a.windows}} if a.windows else {}
-    cfg = Config.load(a.config, **ov)
-    build_task(a.seed, a.out, cfg, keep_fastq=a.keep_fastq)
-
-
-if __name__ == "__main__":
-    main()
+    return {"task_id": tid, "outdir": outdir, "n_truth": len(records), "n_windows": len(windows),
+            "candidates": n_cand, "meta": task_meta}

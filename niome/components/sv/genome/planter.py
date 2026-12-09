@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..config import TaskSpec
+from ..spec import TaskSpec
 
 COMP = str.maketrans("ACGTNacgtn", "TGCANtgcan")
 BASES = np.frombuffer(b"ACGT", dtype=np.uint8)

@@ -1,13 +1,15 @@
-# NIOME — rare-disease structural-variant calling subnet
+# NIOME — rare-disease variant calling subnet
 
-A Bittensor subnet where miners compete to **fine-tune DeepVariant** for short-read
-structural-variant (SV) calling. Models are scored on hidden, freshly generated genomes enriched for
-rare-disease loci.
+A Bittensor subnet where miners compete to **fine-tune DeepVariant** for short-read rare-disease
+variant calling. Models are scored on hidden tasks built fresh each epoch by a **task component**: by
+default `rd` (a rare-disease panel on real 1000 Genomes reads with planted pathogenic alleles and
+hard-context stress sites); `sv` (simulated structural variants) is the other.
 
 - **Format:** king of the hill in periodic **2–3 day epochs** (14,400 blocks = 2 days by default; single epochs can be lengthened via `EpochSpec.extensions`).
-  Every validator scores every entrant, plus stock DeepVariant and the defending king, on the same
-  hidden task. A challenger takes the crown only if it beats the king by a 0.05 composite margin
-  that holds under a paired window bootstrap. Weights are winner-take-all by default.
+  The owner's validator scores every entrant, plus stock DeepVariant and the defending king, on the
+  same hidden task; every other validator copies the owner's weights. A challenger takes the crown only
+  if it beats the king by a 0.05 composite margin that holds under a paired bootstrap over the task's
+  units (patients for `rd`). Weights are winner-take-all by default.
 - **Submission:** a `.dvw` bundle, which is the full weight set (378 tensors) of DeepVariant
   1.10.0's WGS InceptionV3, fine-tuned. No code, no graph. Validators rebuild the network from the
   pinned DeepVariant image and assign the tensors.
@@ -15,11 +17,10 @@ rare-disease loci.
 - **Privacy:** the weights are sealed to the validators' X25519 keys. The public sees *who*
   submitted (hotkey, commit block, model hash) before scoring and the leaderboard after it. **Only
   the king's weights are ever published.**
-- **Tasks:** generated locally by every validator from a post-close block hash (default), or
-  generated privately by the owner. In that case the owner commits the tarball digest on chain
-  before close and releases it sealed to the validators after the seed block.
-- **Validator keys:** each validator serves `<public>/validator_key.json`. Miners seal to the keys
-  they fetch with `niome-miner seal --key-source URL` (or `NIOME_KEY_SOURCES`).
+- **Tasks:** built by the owner's validator from a post-close block hash; the task digest is published
+  with the leaderboard. Followers build nothing.
+- **Validator key:** the owner's validator serves `<public>/validator_key.json`. Miners seal to it
+  with `niome-miner seal --key-source URL` (or `NIOME_KEY_SOURCES`).
 
 ## Documentation
 
@@ -33,17 +34,22 @@ minimap2/DeepVariant setup, env vars) and [design](docs/design.md).
 
 ```
 niome/
-  config.py           protocol v4: TaskSpec, MatchParams, ScoreWeights, EpochSpec, DVSpec, resource pins
+  config.py           protocol v6: ComponentSpec, EpochSpec, FeeSpec, DVSpec, resource pins
   dv/                 bundle.py (.dvw pack/validate, canonical digest, delta stats + sketch), runtime.py (chroot/docker
                       DeepVariant: make_examples once, call_variants + postprocess per model), base_spec.json,
                       tools/dvtools.py (runs inside the image: export-base, npz2ckpt, filter, finetune)
-  genome/             hidden-task generator (windows, SV planter, read simulator, pinned minimap2 alignment,
-                      split-read merging) and SV candidate discovery (discover.py)
-  tasks/              source.py (seed task, resource/minimap2 pinning, task digest)
-  scoring/            in-repo truvari-bench-equivalent matcher, stratified counts, composite, bootstrap
+  components/         task components (contract: SKILL.md, base.py; registry; conformance.py; cli.py = niome-task,
+                      niome-score)
+    sv/               simulated SVs: genome/ (windows, planter, reads, minimap2, split-read merging, discover.py),
+                      scoring/ (truvari-equivalent matcher, strata, composite), spec.py (TaskSpec, MatchParams, ...)
+    rd/               rare-disease panel on real 1000 Genomes reads (from uc04sim): stress, design, render
+                      (haplotype planter, minimap2 sr), qc, evaluate, prepare (pinned bundle)
+  tasks/              source.py (build/reuse the epoch's task, task digest)
+  resources.py        sha256 / minimap2 pin checks shared by components
   privacy/envelope.py binary chunked ChaCha20-Poly1305 + X25519 envelopes, pinned-IP hardened fetch with retries
   chain/              Submission codec, MockChain (history), BittensorChain (at-block reads)
-  validator/          intake, evaluate, king (decision, hotkey weights), epoch, publish, state, schedule, neuron
+  validator/          intake, evaluate, king (decision, hotkey weights), epoch, publish, state, schedule,
+                      neuron (--role owner evaluates; followers copy the owner's weights)
   miner/submit.py     niome-miner export-base | pack | validate | eval | seal | submit | status
 scripts/
   finetune_dv.py      reference miner: training examples -> frozen-backbone fine-tune -> model.dvw
@@ -53,7 +59,7 @@ scripts/
   build_resources.py  resources/ (Mendelian genes, ClinVar SVs) + reference cache
 docs/                 README.md (index), benchmark.md, model.md, training.md, validation.md,
                       design.md, miner.md, validator.md, scoring.md, tools.md
-tests/                pytest suite (fake DeepVariant runtime; no TensorFlow needed)
+tests/                pytest suite (commitments, follower weights, rd design/planting/scoring; no DeepVariant needed)
 ```
 
 ## Quick start

@@ -5,7 +5,8 @@
     python3 scripts/finetune_dv.py train             # dvtools finetune -> work/dv_ref/model.npz
     python3 scripts/finetune_dv.py pack              # -> work/dv_ref/model.dvw (validated)
 
-Training tasks come from `niome-task --seed train-<i>` (any seed: they are not evaluation seeds).
+Training tasks come from `niome-task --component sv --seed train-<i>` (any seed: they are not evaluation seeds).
+This reference miner trains on the ``sv`` component's anchored candidates only.
 Examples come from the same candidates validators use (protocol v4: genome/discover.py SV discovery
 imported into make_examples); each candidate is labeled with the genotype of the truth SV the scorer
 would match it to, or 0/0. Only SV-sized candidates (>= 30 bp) are used, the same filter validators apply.
@@ -47,6 +48,9 @@ HELD_OUT_PREFIXES = ("bench",)  # seeds scripts/benchmark.py evaluates on: never
 def tasks(pattern):
     out = sorted(d for d in glob.glob(os.path.join(TRAIN, pattern)) if os.path.isdir(d))
     for d in out:
+        outer = os.path.join(d, "task.json")
+        if os.path.exists(outer) and json.load(open(outer)).get("component", "sv") != "sv":
+            raise SystemExit(f"{d} is not an sv task (this script trains on sv's anchored candidates)")
         meta = os.path.join(d, "public", "task.json")
         if not os.path.exists(meta):
             raise SystemExit(f"{d} is incomplete (no public/task.json): delete or regenerate it")

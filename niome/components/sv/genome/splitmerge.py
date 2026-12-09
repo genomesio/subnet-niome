@@ -132,7 +132,7 @@ def merge_splits(src: str, dst: str, min_del: int = 50, max_del: int = 100_000) 
             if a.is_paired and mate in new and not a.mate_is_unmapped:
                 a.next_reference_start = new[mate][0]
             out.write(a)
-    pysam.sort("-o", dst, tmp)
+    pysam.sort("--no-PG", "-o", dst, tmp)   # no @PG: it records host paths, the digest must not
     pysam.index(dst)
     os.remove(tmp)
     return len(new)

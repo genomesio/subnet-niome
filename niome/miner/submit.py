@@ -3,7 +3,7 @@
     niome-miner export-base base.npz --dv-root /opt/dv-root     # stock WGS weights to start from
     niome-miner pack model.npz --out model.dvw [--name N]       # npz of all 378 tensors -> .dvw
     niome-miner validate model.dvw --base base.npz              # the validator's exact checks
-    niome-miner eval model.dvw --task work/bench/bench00 --base base.npz --dv-root ...
+    niome-miner eval model.dvw --task work/t --base base.npz --dv-root ...   # any component's task (niome-task)
     niome-miner seal model.dvw --out model.env --netuid N --key-source https://val/validator_key.json
     niome-miner pay --netuid N --wallet.name M                  # submission fee (0.2 TAO) for the open window
     niome-miner submit --envelope model.env --url https://host/model.env --payment B-I --netuid N ...
@@ -109,7 +109,7 @@ def ensure_one_submission(chain, hotkey: str, epoch: int, schedule: Schedule, cu
 def _rt(a, cfg):
     from ..dv.runtime import DVRuntime
     return DVRuntime(backend=a.dv_backend or cfg.dv.backend, root=a.dv_root or cfg.dv.root,
-                     min_len=cfg.match.sizefilt)
+                     threads=cfg.dv.threads, batch_size=cfg.dv.batch_size, timeout_s=cfg.dv.timeout_s)
 
 
 def main(argv=None):
@@ -174,24 +174,42 @@ def main(argv=None):
             print("WARNING: weights are (nearly) the base; validators reject this as base-copy")
         return 0
     if a.cmd == "eval":
-        from ..scoring.cli import score_task
+        # the validator's exact path: the task's own component and params, DeepVariant per task.json call mode
+        from ..components import get
+        from ..components.base import read_task
+        from ..validator.evaluate import run_models
+        if not a.task:
+            ap.error("--task required")
         rt = _rt(a, cfg)
         base = B.base_weights(a.base)
         with open(a.path, "rb") as fh:
             m = B.load(fh.read(), base=base)
-        rt.stage_reference(cfg.paths.reference)
-        rel = rt.prepare_task(a.task, "miner_" + os.path.basename(os.path.normpath(a.task)))
+        doc = read_task(a.task)
+        comp, params = get(doc["component"], cfg.paths), doc["params"]
         npz = m.save_npz(os.path.join(rt.host(""), "miner_eval.npz"))
         res = {}
-        for name, mrel in (("base", None), ("model", rt.install_weights(npz, "miner_" + m.sha256[:16]))):
-            out = os.path.join(a.task, f"eval_{name}.vcf.gz")
-            rt.call(rel, mrel, out)
-            res[name] = score_task(a.task, out, cfg).summary(cfg.weights)
-        os.remove(npz)
-        rt.remove_model("miner_" + m.sha256[:16])
-        for name, s in res.items():
-            print(f"{name:6s} composite {s['composite']:.4f}  "
-                  + "  ".join(f"{k} {float(v):.3f}" for k, v in s["components"].items()))
+        try:
+            name = "miner_" + hashlib.sha256(os.path.abspath(a.task).encode()).hexdigest()[:12]
+            for key, ev, err in run_models(comp, params, a.task, rt, os.path.join(a.task, "eval_runs"), name,
+                                           [("base", None), ("miner_" + m.sha256[:16], npz)]):
+                label = "base" if key == "base" else "model"
+                if ev is None:
+                    print(f"{label:6s} FAILED: {err}")
+                    continue
+                res[label] = (ev, comp.score(ev.counts.sum(0), params))
+        finally:
+            os.remove(npz)
+        for label, (ev, (score, comps)) in res.items():
+            print(f"{label:6s} composite {score:.4f}  " + "  ".join(
+                f"{k} {float(v):.3f}" for k, v in comps.items() if isinstance(v, (int, float))))
+        if len(res) == 2 and comp.name == doc["component"]:
+            from ..components.base import paired_bootstrap
+            from ..seeding import rng
+            d, lo, hi, p = paired_bootstrap(res["model"][0].counts, res["base"][0].counts, cfg.epoch.bootstrap_reps,
+                                            rng("miner-eval", m.sha256), lambda t: comp.score_batch(t, params),
+                                            cfg.epoch.bootstrap_alpha, score=lambda t: comp.score(t, params)[0])
+            print(f"model - base: {d:+.4f}, {100 * (1 - cfg.epoch.bootstrap_alpha):.0f}% CI [{lo:+.4f}, {hi:+.4f}]; "
+                  f"would dethrone stock DeepVariant: {d >= cfg.epoch.margin and lo > 0}")
         return 0
 
     chain, wallet = _chain(a)
