@@ -52,6 +52,9 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     submission_start = sched.start(epoch) if epoch == 0 else sched.close(epoch - 1)
     pairs = submissions(chain, epoch, submission_start, close, cfg.epoch.recommit_until_block,
                         lambda b: sched.accepts(epoch, b), state, log)
+    log(f"[epoch {epoch}] {len(pairs)} submissions: "
+          + ", ".join(f"{e.hotkey[:12]}:{e.model_hash[:12]}" for e, _ in pairs), flush=True)
+    
     paid = check_fees(chain, cfg, sched, epoch, close, pairs, state.spent_payments, log)   # unpaid: never fetched
     entries = [open_submission(e, s, key, me, priv, base, base_sketch, allow_file)
                if e.status == "pending" else e for e, s in pairs]
@@ -95,7 +98,7 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     copy_checks(entries, king_e, recent, cfg)
     dedupe(entries)
 
-    # 4. task (local seed or owner's committed task) and evaluation
+    # 4. task evaluation
     seed = task_seed(chain.block_hash(sb), epoch, PROTOCOL_VERSION)
     task_dir = os.path.join(ep_dir, "task")
     src = get_task(chain, cfg, epoch, seed, close, task_dir, key, me, allow_file, log)
@@ -103,6 +106,11 @@ def run_epoch(chain, cfg: Config, state: State, epoch: int, workdir: str, key: V
     dedupe(entries)                       # identical outputs (king and base keep priority)
     dec = decide(entries, king_e if king_e.valid or king_e is base_e else king_e, cfg.epoch, cfg.weights,
                  rng(seed, "bootstrap"))
+
+    log(f"[epoch {epoch}] decision: dethroned={dec.dethroned} king={dec.king.hotkey[:16]} "
+          f"score={dec.king.score:.4f} challenger={dec.challenger.hotkey[:16] if dec.challenger else None} "
+          f"score={dec.challenger.score:.4f}" if dec.challenger else "", flush=True)
+
     if dec.king is None:                  # king invalid and no valid challenger: base reclaims
         dec.king = base_e
 

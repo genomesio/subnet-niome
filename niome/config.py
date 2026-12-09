@@ -142,7 +142,7 @@ class EpochSpec:
     # e.g. ((1, 3600, 0),) -> epoch 1 accepts submissions 3600 blocks (12 h) longer.
     extensions: tuple = ()
     seed_delay_blocks: int = 10           # task seed = hash(block at close + delay)
-    margin: float = 0.05                  # challenger must beat king by this composite margin
+    margin: float = 0.025                  # challenger must beat king by this composite margin
     bootstrap_reps: int = 1_000
     bootstrap_alpha: float = 0.05         # and the lower CI of the paired diff must exceed 0
     king_share: float = 1.0              # 1.0 = winner-take-all

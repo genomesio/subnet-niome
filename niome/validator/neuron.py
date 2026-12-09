@@ -4,8 +4,9 @@
         --public /srv/svs-public --dv-root /opt/dv-root [--mock chain.json]
 
 Each poll: advertise the envelope key if needed, evaluate the newest epoch whose seed block
-exists (at most EpochSpec.max_attempts tries per epoch; failures keep the previous weights), and
-(re)assert weights. Every chain call is guarded: an RPC error skips the poll, it never kills the loop.
+exists (at most EpochSpec.max_attempts non-RPC failures per epoch; failures keep the previous
+weights), and (re)assert weights. Every chain call is guarded: an RPC error skips the poll, it
+never kills the loop.
 """
 from __future__ import annotations
 
@@ -30,6 +31,19 @@ WEIGHT_VERSION = 1002
 
 def hotkey_of(wallet) -> str:
     return getattr(wallet, "hotkey_ss58", None) or wallet.hotkey.ss58_address
+
+
+def _is_transient_rpc_error(ex: Exception) -> bool:
+    try:
+        import bittensor as bt
+    except ImportError:
+        return False
+    cause: BaseException | None = ex
+    while cause is not None:
+        if isinstance(cause, (bt.RpcConnectionError, bt.ConnectionNotReady)):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
 
 
 def weight_vector(chain, state: State, cfg: Config):
@@ -78,7 +92,7 @@ def step(chain, cfg: Config, state: State, workdir: str, public_dir: str, wallet
     target = e if block >= sched.seed_block(e) else e - 1
     changed = False
     tries = state.attempts.get(str(target), 0)
-    log(f"[validator] epoch = {e}, target = {target} at block {block}", flush=True)
+    # log(f"[validator] epoch = {e}, target = {target} at block {block}", flush=True)
     if target >= 0 and str(target) not in state.epochs and tries < cfg.epoch.max_attempts:
         try:
             log(f"[validator] epoch {target} at block {block} (attempt {tries + 1})", flush=True)
@@ -88,10 +102,15 @@ def step(chain, cfg: Config, state: State, workdir: str, public_dir: str, wallet
         except NotReady as ex:
             log(f"[validator] epoch {target} not ready: {ex}", flush=True)
         except Exception as ex:  # noqa: BLE001  keep the loop (and weight setting) alive
-            state.attempts[str(target)] = tries + 1
-            state.save()
-            log(f"[validator] epoch {target} failed ({tries + 1}/{cfg.epoch.max_attempts}): "
-                f"{type(ex).__name__}: {ex}", flush=True)
+            if _is_transient_rpc_error(ex):
+                state.save()
+                log(f"[validator] epoch {target} RPC unavailable; retrying without consuming an attempt: "
+                    f"{type(ex).__name__}: {ex}", flush=True)
+            else:
+                state.attempts[str(target)] = tries + 1
+                state.save()
+                log(f"[validator] epoch {target} failed ({tries + 1}/{cfg.epoch.max_attempts}): "
+                    f"{type(ex).__name__}: {ex}", flush=True)
     try:
         if changed or chain.current_block() - state.last_weights_block >= cfg.epoch.weights_interval_blocks:
             set_weights(chain, wallet, state, cfg, log)
