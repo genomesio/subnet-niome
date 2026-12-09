@@ -44,6 +44,8 @@ htmlcov/
 # ----------------------------
 resources/cache/
 resources/.cache/
+# rd component: rebuilt by python3 -m niome.components.rd.prepare (pinned by sha256)
+resources/rd/
 
 # ----------------------------
 # Runtime output (epoch working dirs, scoring runs, benchmarks)
@@ -94,3 +96,4 @@ wallet*/
 *.dvw
 
 config.json
+/data
