@@ -1,9 +1,11 @@
 """Protocol constants and tunable parameters.
 
-Everything a validator needs to agree with other validators on lives here, so
-that two honest validators given the same seed produce byte-identical tasks and
-identical scores. Changing any value in ``TaskSpec`` or ``MatchParams`` is a
-protocol change and must bump ``PROTOCOL_VERSION``.
+Only the owner's validator builds tasks and scores models (other validators copy its weights), but every
+input that changes a task or a score still lives here or in the task component's params, so a round can be
+re-derived for audit from the published seed. The task itself is a component (``niome/components/``) named by
+``ComponentSpec``; its params, generator version and pinned inputs make up ``Config.task_fingerprint``.
+Changing the component, its params or version, a pinned resource, the minimap2 version or the DeepVariant image
+is a protocol change and must bump ``PROTOCOL_VERSION``.
 """
 from __future__ import annotations
 
@@ -12,8 +14,8 @@ import json
 import os
 from dataclasses import dataclass, field
 
-PROTOCOL_VERSION = 4
-COMMIT_PREFIX = "svs4"
+PROTOCOL_VERSION = 6
+COMMIT_PREFIX = "svs6"
 KEY_PREFIX = "svsk1"
 MAX_COMMIT_BYTES = 512
 
@@ -35,7 +37,8 @@ def _tool(env: str, *rel: str, fallback: str) -> str:
 MINIMAP2 = _tool("NIOME_MINIMAP2", "minimap2-2.28_x64-linux", "minimap2", fallback="minimap2")
 MINIMAP2_VERSION = "2.28-r1209"
 
-# sha256 of every input that changes tasks or labels; validators refuse to run on anything else
+# sha256 of the shared pinned inputs (the reference is used by every component; the rest by ``sv``); the owner
+# refuses to build tasks from anything else. Component-specific pins live in the component (e.g. rd/data/)
 RESOURCE_SHA256 = {
     "reference": "3c8def6d325c5d1e934b2dd530c4d1709f027677a15859467071fddf3fff2026",
     "reference.fai": "502a1b8fb73ccd53285c28a0f12df90c818b4fe3de1e862ef47c593ef1a0a4b4",
@@ -52,83 +55,12 @@ class Paths:
     difficult_bed: str = os.path.join(CACHE, "difficult.bed.gz")
     mendelian_bed: str = os.path.join(RESOURCES, "mendelian_genes.bed.gz")
     clinvar_sv: str = os.path.join(RESOURCES, "clinvar_sv.tsv.gz")
-
-
-@dataclass(frozen=True)
-class TaskSpec:
-    """How a hidden evaluation genome is generated."""
-    n_windows: int = 24
-    window_len: int = 180_000
-    window_pad: int = 2_000            # flanks without SVs, so reads span every breakpoint
-    max_n_frac: float = 0.01
-    chroms: tuple = tuple(f"chr{i}" for i in range(1, 23)) + ("chrX",)
-    # window anchor mix: ClinVar SV loci / Mendelian gene bodies / uniform random
-    anchor_mix: tuple = (("clinvar", 0.4), ("mendelian", 0.4), ("random", 0.2))
-    svs_per_window: tuple = (6, 10)    # v4 (was 5-8)
-    min_sv_gap: int = 800              # minimum spacing between planted SV footprints (v4; was 1500)
-    sv_types: tuple = (("DEL", 0.35), ("INS", 0.30), ("DUP", 0.15), ("INV", 0.10), ("TRX", 0.10))  # v4: TRX 0.05->0.10
-    # TRX = tandem-repeat expansion (an INS that copies the local motif); scored as INS
-    size_min: int = 50
-    size_max: int = 20_000
-    size_log_skew: float = 1.3         # >1 skews the log-uniform draw towards small events (v4; was 1.6)
-    inv_size_min: int = 300
-    clinvar_frac: float = 0.35         # fraction of SVs whose size/type is drawn from a nearby ClinVar record
-    het_frac: float = 0.75             # heterozygous SVs carry half the read evidence
-    # read simulation
-    coverage: float = 10.0             # v4: 10x (earlier 30x) so genotypes and weak SVs are not trivial
-    read_len: int = 150
-    insert_mean: int = 400
-    insert_sd: int = 80                # v4 (was 50)
-    err_start: float = 0.001
-    err_end: float = 0.015             # v4 (was 0.01)
-    indel_err_frac: float = 0.05
-    snv_rate: float = 1e-3
-    indel_rate: float = 1e-4
-    # alignment
-    align_threads: int = 8
-    split_merge_min_del: int = 50      # merge split reads spanning deletions >= this (0 = off)
-    # v4 candidates (genome/decoys.py): every planted SV as an exact allele, plus hard decoys the
-    # model must reject from read evidence alone. Decoys never match a truth SV (size or distance).
-    decoy_phantom_ratio: float = 3.0   # phantom SVs per real SV: planter draws never applied to the reads
-    decoy_near_ratio: float = 3.0      # near-miss decoys per real SV (same type, wrong size); 3.0 = three each
-    decoy_gap: int = 1_000             # phantoms keep this far from every real SV footprint (> refdist)
-    decoy_shift: tuple = (1, 40)       # near-miss breakpoint offset range (bp), either side
-    decoy_size_lo: tuple = (0.55, 0.68)  # near-miss size factor ranges (must stay < pctsize or > 1/pctsize)
-    decoy_size_hi: tuple = (1.47, 1.8)
-
-
-@dataclass(frozen=True)
-class MatchParams:
-    """truvari-bench-compatible matching (pctseq=0: breakpoint + size only)."""
-    refdist: int = 500
-    pctsize: float = 0.9               # v4: a call must get the size within 10% (was 0.7)
-    pctovl: float = 0.0
-    sizemin: int = 50
-    sizefilt: int = 30
-    dup_to_ins: bool = True
-    pass_only: bool = True
-    typeignore: bool = False
-
-
-@dataclass(frozen=True)
-class ScoreWeights:
-    """v4: every component is a genotype-strict error rate, 1 - (FN + FP) / truth clamped at 0 (a match
-    with the wrong genotype is both a FN and a FP), so each mistake costs 1/truth of the component."""
-    macro: float = 0.55          # mean over (type x size-bin) strata
-    rare: float = 0.30           # SVs overlapping Mendelian genes / ClinVar-derived
-    difficult: float = 0.15      # SVs inside GIAB difficult regions
-
-    def as_dict(self):
-        return dataclasses.asdict(self)
-
-
-SIZE_BINS = ((50, 300), (300, 1_000), (1_000, 5_000), (5_000, 10**9))
-SCORED_TYPES = ("DEL", "INS", "INV")
+    rd_dir: str = os.path.join(RESOURCES, "rd")    # rd component: bundle/, giab/, GRCh38.sr.mmi (rd/prepare.py)
 
 
 @dataclass(frozen=True)
 class EpochSpec:
-    genesis_block: int = 9608000                # block at which epoch 0 starts
+    genesis_block: int = 20_000                # block at which epoch 0 starts
     epoch_blocks: int = 14400              # 2 days at 12 s/block (21_600 = 3 days)
     block_time_s: float = 12.0
     weights_interval_blocks: int = 360    # re-assert weights at this cadence
@@ -181,46 +113,65 @@ class DVSpec:
     image: str = ("google/deepvariant:1.10.0@sha256:"
                   "962e5a83b1d76aae6990625d47102785f791603f2138aa1fa9aa4fb6a2eecbe6")
     batch_size: int = 32
-    min_len: int = 30                     # SV-sized candidate filter (== MatchParams.sizefilt)
-    candidates: str = "anchored"          # anchored (v4): the task's private/candidates.vcf.gz (truth + decoys)
-    postprocess: str = "argmax"           # argmax (v4): model genotype as-is (dvtools cvo2vcf) | dv: postprocess_variants
     threads: int = 1
     timeout_s: int = 3_600
+
+
+@dataclass(frozen=True)
+class ComponentSpec:
+    """Which task component builds and scores the epoch's task, and its params (overrides of the component's
+    defaults, see ``niome/components/<name>/``). How DeepVariant runs (anchored or standard calling) is decided
+    by the task itself (task.json ``call_mode``)."""
+    name: str = "rd"
+    params: dict = field(default_factory=dict)
 
 
 @dataclass
 class Config:
     paths: Paths = field(default_factory=Paths)
-    task: TaskSpec = field(default_factory=TaskSpec)
-    match: MatchParams = field(default_factory=MatchParams)
-    weights: ScoreWeights = field(default_factory=ScoreWeights)
+    component: ComponentSpec = field(default_factory=ComponentSpec)
     epoch: EpochSpec = field(default_factory=EpochSpec)
     fee: FeeSpec = field(default_factory=FeeSpec)
     dv: DVSpec = field(default_factory=DVSpec)
 
     @classmethod
     def load(cls, path: str | None = None, **overrides) -> "Config":
-        """Load optional JSON overrides: {"task": {"n_windows": 4}, "epoch": {...}}."""
+        """Load optional JSON overrides: {"component": {"name": "sv", "params": {"task": {"n_windows": 4}}},
+        "epoch": {...}}. Keyword overrides merge into the file's values (component params merged per key)."""
         data = {}
         if path:
             with open(path) as fh:
                 data = json.load(fh)
         
         for k, v in overrides.items():
-            data.setdefault(k, {}).update(v)
+            if k == "component":
+                c = data.setdefault("component", {})
+                if "name" in v:
+                    c["name"] = v["name"]
+                p = c.setdefault("params", {})
+                for pk, pv in v.get("params", {}).items():
+                    p[pk] = {**p[pk], **pv} if isinstance(p.get(pk), dict) and isinstance(pv, dict) else pv
+            else:
+                data.setdefault(k, {}).update(v)
         print(f"Extra Config data: {data}", flush=True)
         kw = {}
         for f in dataclasses.fields(cls):
             base = f.default_factory()
             sub = data.get(f.name, {})
-            if sub:
+            if sub and f.name == "component":
+                base = ComponentSpec(sub.get("name", base.name), dict(sub.get("params", {})))
+            elif sub:
                 fixed = {k: tuple(map(tuple, v)) if isinstance(v, list) and v and isinstance(v[0], list)
                          else tuple(v) if isinstance(v, list) else v for k, v in sub.items()}
                 base = dataclasses.replace(base, **fixed)
             kw[f.name] = base
         return cls(**kw)
 
+    def task_component(self):
+        """(component, resolved params) named by ``self.component``."""
+        from .components import from_config
+        return from_config(self)
+
     def task_fingerprint(self) -> dict:
-        return {"protocol": PROTOCOL_VERSION, "task": dataclasses.asdict(self.task),
-                "minimap2": MINIMAP2_VERSION, "resources": RESOURCE_SHA256,
-                "match": dataclasses.asdict(self.match), "weights": self.weights.as_dict()}
+        comp, params = self.task_component()
+        return {"protocol": PROTOCOL_VERSION, **comp.fingerprint(params)}
