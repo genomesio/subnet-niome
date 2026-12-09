@@ -129,23 +129,27 @@ class BittensorChain:
             while lo < hi:
                 mid = (lo + hi) // 2
                 observed = _block_value(historical_view(mid).query(storage_key, key))
-                if observed != baseline:
+                if observed is not None and (baseline is None or observed > baseline):
                     hi = mid
                 else:
                     lo = mid + 1
-            if _block_value(historical_view(lo).query(storage_key, key)) == baseline:
+            observed = _block_value(historical_view(lo).query(storage_key, key))
+            if observed is None or (baseline is not None and observed <= baseline):
                 raise RuntimeError(f"could not locate first commitment for {neuron.hotkey} in block window")
             first_blocks[neuron.hotkey] = (neuron, lo)
 
         out = []
         for hotkey, (neuron, block) in first_blocks.items():
-            extrinsic_idx = self._first_commitment_extrinsic(block, hotkey, channel)
-            commitment = self._commitment_from_extrinsic(block, extrinsic_idx, hotkey, channel)
+            extrinsic_idx, event_count = self._first_commitment_extrinsic(block, hotkey, channel)
+            if event_count == 1:
+                commitment = self._commitment_at_block(block, neuron, channel)
+            else:
+                commitment = self._commitment_from_extrinsic(block, extrinsic_idx, hotkey, channel)
             out.append(CommitRecord(hotkey, neuron.uid, block, commitment, channel))
         return sorted(out, key=lambda r: (r.commit_block, r.hotkey))
 
-    def _first_commitment_extrinsic(self, block: int, hotkey: str, channel: int) -> int:
-        """Find the first channel-write extrinsic for a hotkey in a block."""
+    def _first_commitment_extrinsic(self, block: int, hotkey: str, channel: int) -> tuple[int, int]:
+        """Find the first channel-write extrinsic and count matching events in the block."""
         substrate = self.client._client._substrate
         events = self.client._call(substrate.events(self.block_hash(block)))
         indices = []
@@ -174,39 +178,51 @@ class BittensorChain:
                 raise RuntimeError(f"malformed CommitmentBurned event at block {block}") from ex
         if not indices:
             raise RuntimeError(f"missing first-commit event for {hotkey} at block {block}")
-        return min(indices)
+        return min(indices), len(indices)
+
+    def _commitment_at_block(self, block: int, neuron: Neuron, channel: int) -> Optional[str]:
+        """Read a single-write block's payload from its historical storage snapshot."""
+        bt = _bt()
+        view = self.client.at(block)
+        target = self.mechid * _NETUID_STRIDE + self.netuid
+        raw = view.query(bt.storage.Commitments.ChannelCommitmentOf,
+                         [target, neuron.hotkey, channel])
+        try:
+            record = _to_record(neuron, raw, channel) if raw else None
+        except (KeyError, TypeError, ValueError):
+            return None
+        return record.plaintext if record else None
 
     def _commitment_from_extrinsic(self, block: int, extrinsic_idx: int, hotkey: str,
                                    channel: int) -> Optional[str]:
         """Decode the commitment payload from its first write extrinsic."""
         substrate = self.client._client._substrate
-        block_data = self.client._call(substrate.get_block(self.block_hash(block)))
+        block_data = self.client._call(substrate.get_block(block_hash=self.block_hash(block)))
         try:
             extrinsic = block_data["extrinsics"][extrinsic_idx]
             extrinsic = getattr(extrinsic, "value", extrinsic)
-            call = extrinsic["call"]
-            call = getattr(call, "value", call)
-            args = {}
-            for arg in call["call_args"]:
-                value = arg["value"]
-                args[arg["name"]] = getattr(value, "value", value)
-            if call["call_module"] != "Commitments" or call["call_function"] != "set_commitment_to":
-                raise ValueError("commitment event does not match its extrinsic")
-            if (_ss58(args["hotkey"]) != hotkey or int(args["netuid"]) != self.netuid
-                    or int(args["mecid"]) != self.mechid or int(args["channel"]) != channel):
-                raise ValueError("commitment event does not match its extrinsic")
-            data = b"".join(
-                _field_bytes(value)
-                for field in args["info"]["fields"]
-                for name, value in field.items()
-                if name.startswith("Raw") or name == "BigRaw"
-            )
-        except (IndexError, KeyError, TypeError) as ex:
-            raise RuntimeError(f"could not decode first commitment at block {block}") from ex
-        try:
-            return data.decode()
-        except UnicodeDecodeError:
+            for call in _calls_in(extrinsic.get("call")):
+                if call.get("call_module") != "Commitments" \
+                        or call.get("call_function") != "set_commitment_to":
+                    continue
+                args = _call_args(call)
+                try:
+                    matches = (_ss58(args["hotkey"]) == hotkey and int(args["netuid"]) == self.netuid
+                               and int(args["mecid"]) == self.mechid and int(args["channel"]) == channel)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not matches:
+                    continue
+                data = b"".join(
+                    _field_bytes(value)
+                    for field in args["info"]["fields"]
+                    for name, value in field.items()
+                    if name.startswith("Raw") or name == "BigRaw"
+                )
+                return data.decode()
+        except (IndexError, KeyError, TypeError, ValueError):
             return None
+        return None
 
 
     def commit(self, wallet, data: str, channel: int = 0) -> None:
@@ -299,6 +315,36 @@ def _field_bytes(value) -> bytes:
     if isinstance(value, str):
         return bytes.fromhex(value[2:]) if value.startswith("0x") else value.encode()
     return bytes(value)
+
+
+def _unwrap(value):
+    while not isinstance(value, dict) and hasattr(value, "value"):
+        value = value.value
+    return value
+
+
+def _calls_in(value):
+    """Yield decoded calls in dispatch order, including Proxy and Utility child calls."""
+    value = _unwrap(value)
+    if isinstance(value, dict):
+        if "call_module" in value and "call_function" in value:
+            yield value
+            for arg in value.get("call_args", []):
+                if isinstance(arg, dict):
+                    yield from _calls_in(arg.get("value"))
+            return
+        for child in value.values():
+            yield from _calls_in(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _calls_in(child)
+
+
+def _call_args(call: dict) -> dict:
+    args = {}
+    for arg in call["call_args"]:
+        args[arg["name"]] = _unwrap(arg["value"])
+    return args
 
 
 def _to_record(n: Neuron, c: dict, channel: int) -> Optional[CommitRecord]:

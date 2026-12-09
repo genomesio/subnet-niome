@@ -30,21 +30,31 @@ def submissions(chain, epoch: int, start_block: int, close_block: int, recommit_
     out = []
     end_block = close_block - 1
     legacy = []
+    log(f"[intake] reading commitments for epoch {epoch} from blocks {start_block}-{end_block}", flush=True)
     if start_block <= recommit_until_block:
+        log(f"[intake] reading legacy commitments through recommit_until_block {recommit_until_block}", flush=True)
         legacy = chain.commitments_in_window(
             CHANNEL_PERIODIC, start_block, min(end_block, recommit_until_block), first=False)
+        log(f"[intake] {len(legacy)} legacy commitments through recommit_until_block {recommit_until_block}", flush=True)
     hotkeys = {rec.hotkey for rec in legacy}
     selected = list(legacy)
     if end_block > recommit_until_block:
         first_block = max(start_block, recommit_until_block + 1)
+        log(f"[intake] reading new commitments from blocks {first_block}-{end_block}", flush=True)
         selected.extend(
             rec for rec in chain.commitments_in_window(
                 CHANNEL_PERIODIC, first_block, end_block, first=True)
             if rec.hotkey not in hotkeys
         )
+        log(f"[intake] {len(selected) - len(legacy)} new commitments from blocks {first_block}-{end_block}", flush=True)
+        
     selected.sort(key=lambda r: (r.commit_block if r.commit_block is not None else 1 << 62, r.hotkey))
     for rec in selected:
-        if rec.plaintext is None or rec.commit_block is None:
+        if rec.plaintext is None:
+            log(f"[intake] ignore {rec.hotkey[:12]}: commitment payload could not be recovered", flush=True)
+            continue
+        if rec.commit_block is None:
+            log(f"[intake] ignore {rec.hotkey[:12]}: commitment block is unavailable", flush=True)
             continue
         try:
             sub = Submission.decode(rec.plaintext)
@@ -54,7 +64,8 @@ def submissions(chain, epoch: int, start_block: int, close_block: int, recommit_
         if sub.epoch != epoch or not accepts(rec.commit_block):
             continue
         fs = state.observe(rec.hotkey, rec.commit_block)
-        out.append((Entry(rec.hotkey, rec.uid, sub.model_hash, fs, commitment=rec.plaintext.strip()), sub))
+        out.append((Entry(rec.hotkey, rec.uid, sub.model_hash, fs, url=sub.url,
+                          commitment=rec.plaintext.strip()), sub))
     return out
 
 

@@ -1,7 +1,7 @@
 """Public output of a validator.
 
     <public>/submissions/epoch_<e>.json   who submitted for epoch e: hotkey, uid, commit block, model hash,
-                                          intake status (written right after close, before scoring)
+                                          URL, intake status (written right after close, before scoring)
     <public>/periodic/epoch_<e>.json      leaderboard + decision + weights of epoch e (and latest.json)
     <public>/kings/<model hash>.npz       weights (plain tensors) of every model ever crowned; only kings are
                                           published (kings from before npz publishing: <model hash>.dvw)
@@ -40,7 +40,7 @@ def write_json(path, obj):
 def submissions_doc(epoch: int, close_block: int, entries: list[Entry], schedule: Optional[dict] = None) -> dict:
     return {"epoch": epoch, "close_block": close_block, **({"schedule": schedule} if schedule else {}),
             "submissions": [{"hotkey": e.hotkey, "uid": e.uid, "commit_block": e.first_seen_block,
-                             "model": e.model_hash, "status": e.status}
+                             "model": e.model_hash, "url": e.url, "status": e.status}
                             for e in sorted(entries, key=lambda x: (x.first_seen_block, x.hotkey))
                             if not e.is_base and not e.is_king]}
 
@@ -109,7 +109,7 @@ def publish_king(public_dir: str, epoch: int, e: Entry, block: int) -> str:
     idx_path = os.path.join(kd, "index.json")
     idx = json.load(open(idx_path)) if os.path.exists(idx_path) else []
     if not any(r["model"] == e.model_hash for r in idx):
-        idx.append({"epoch": epoch, "hotkey": e.hotkey, "uid": e.uid, "model": e.model_hash, "digest": digest,
+        idx.append({"epoch": epoch, "hotkey": e.hotkey, "uid": e.uid, "model": e.model_hash,
                     "file": os.path.basename(path), "crowned_at_block": block, "score_pct": pct(e.score),
                     "commitment": e.commitment or None})
         write_json(idx_path, idx)

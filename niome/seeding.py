@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 
+import os
 import numpy as np
 
 
@@ -19,4 +20,7 @@ def rng(seed: str, *labels) -> np.random.Generator:
 
 def task_seed(block_hash: str, epoch: int, protocol: int, salt: str = "") -> str:
     """Task seed for an epoch: only knowable once the post-deadline block is produced."""
+    if salt == "":
+        salt = os.environ.get("NIOME_TASK_SALT", "")
+
     return derive(block_hash.lower().removeprefix("0x"), "niome-task", epoch, protocol, salt).hex()

@@ -30,6 +30,7 @@ class Entry:
     output_hash: str = ""
     score: float = 0.0
     duplicate_of: str = ""
+    url: str = ""
     commitment: str = ""
     is_king: bool = False                    # the defending king (incumbent bundle)
     is_base: bool = False                    # stock DeepVariant reference
