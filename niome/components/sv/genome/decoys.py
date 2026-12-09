@@ -23,7 +23,7 @@ import dataclasses
 
 import numpy as np
 
-from ..config import TaskSpec
+from ..spec import TaskSpec
 from .discover import Candidate
 from .planter import PlantedSV, _fits, _random_seq, plan_svs, revcomp
 

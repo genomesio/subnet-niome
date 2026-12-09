@@ -16,14 +16,15 @@ dev = ["pytest>=8"]
 [project.scripts]
 niome-validator = "niome.validator.neuron:main"
 niome-miner = "niome.miner.submit:main"
-niome-task = "niome.genome.task:main"
-niome-score = "niome.scoring.cli:main"
+niome-task = "niome.components.cli:task_main"
+niome-score = "niome.components.cli:score_main"
 
 [tool.setuptools.packages.find]
 include = ["niome*"]
 
 [tool.setuptools.package-data]
 "niome.dv" = ["base_spec.json", "tools/*.py"]
+"niome.components.rd" = ["data/*.json", "data/*.tsv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

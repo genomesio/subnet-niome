@@ -18,6 +18,7 @@ class State:
     epochs: dict = field(default_factory=dict)          # str(epoch) -> {"weights": {hotkey: w}, ...}
     attempts: dict = field(default_factory=dict)        # str(epoch) -> failed attempts
     last_weights_block: int = 0
+    followed_block: Optional[int] = None                # follower: block of the owner row last copied
     extensions: Optional[dict] = None                   # locked epoch extensions {"epoch": [extra_sub, extra_eval]}
     spent_payments: dict = field(default_factory=dict)  # fee payment "<block>-<idx>" -> {"epoch", "hotkey"}; never pruned
 

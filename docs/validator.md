@@ -8,19 +8,28 @@
     /opt/dv-root 1.10.0`, ~2.1 GB). Needs root for `chroot`.
   - **docker**: `--dv-backend docker`, which runs the pinned digest with `--network none`. This
     backend is untested in this repo.
-- GRCh38 and resources (`scripts/build_resources.py`). All of them are verified against
-  `config.RESOURCE_SHA256` at start-up.
+- GRCh38 and resources (`scripts/build_resources.py`; for the `rd` component also
+  `python3 -m niome.components.rd.prepare`, which adds about 9 GB). They are verified against their pins
+  (`config.RESOURCE_SHA256`, `rd/component.py::PINS`) before every build. `rd` also reads the 1000 Genomes
+  S3 mirror while building a task.
 - About 1 GB RAM per heavy step (`call_variants` batch 32), and about 3 GB of disk per epoch.
 - A public static directory (any web server) for submissions lists, leaderboards and king bundles.
+
+Only the owner's validator needs any of this. Every other validator runs as a **follower**, which copies
+the owner's weights and needs only a wallet and an RPC endpoint:
+
+```bash
+niome-validator --netuid N --wallet.name V --wallet.hotkey H --workdir /data/svs-follow
+```
 
 ## Run
 
 ```bash
-niome-validator --netuid N --wallet.name V --wallet.hotkey H \
+niome-validator --role owner --netuid N --wallet.name V --wallet.hotkey H \
     --workdir /data/svs --public /srv/svs-public --dv-root /opt/dv-root --config <config.json>
 ```
 
-On first start the validator:
+On first start the owner's validator:
 
 - creates `<workdir>/envelope.key` (mode 0600; it refuses to read a looser file) and writes
   its public key to `<public>/validator_key.json` (`{"hotkey", "key"}`). Serve `--public` over

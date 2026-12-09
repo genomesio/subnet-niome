@@ -584,7 +584,7 @@ def discover_task(bam_path: str, fasta_path: str, regions_bed: str, out_vcf: str
                   clinvar_path: str | None = None) -> int:
     """Discover candidates in a task's ``regions_bed`` (plus ClinVar prior sites from the pinned
     ``clinvar_path``, default ``Paths.clinvar_sv``) and write ``out_vcf``. Returns the count."""
-    from ..config import Paths
+    from ....config import Paths
     from .windows import load_clinvar
     regions = [tuple(line.split()[:3]) for line in open(regions_bed) if line.strip() and not line.startswith("#")]
     clinvar_path = clinvar_path or Paths().clinvar_sv
@@ -601,7 +601,7 @@ def label_candidates(cand_vcf: str, truth_vcf: str, confident_bed: str, out_vcf:
     """Training labels for discovered candidates: a candidate the scorer would match to a truth SV
     (``scoring.matcher.match``, one candidate per truth SV) gets that SV's genotype, every other
     candidate 0/0. Truth SVs without a candidate get no example -- exactly what calling mode sees."""
-    from ..intervals import Intervals
+    from ....intervals import Intervals
     from ..scoring.matcher import match
     from ..scoring.vcfio import load_vcf
     truth = load_vcf(truth_vcf)
