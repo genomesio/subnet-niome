@@ -1,0 +1,14 @@
+{
+ "_source": "EXAMPLE panel for miners (GRCh38, 1-based inclusive). It shows the format and lets the task generator run end to end; the validator scores on a private panel whose sha256 is published every epoch. panel regions are called and scored; homolog regions (look-alike copies such as pseudogenes) are extracted too so their reads are present, none here; novel_regions are coding exons where the generator plants a new 1-bp insertion or deletion. Control and stress regions are not listed: each round draws them from the seed.",
+ "flank": 1000,
+ "panel": [
+  {"name": "HEXA", "chrom": "chr15", "start": 72339000, "end": 72378000, "genes": "HEXA"},
+  {"name": "PAH", "chrom": "chr12", "start": 102835000, "end": 102920000, "genes": "PAH"},
+  {"name": "OTC", "chrom": "chrX", "start": 38350000, "end": 38424000, "genes": "OTC"}
+ ],
+ "homolog": [],
+ "novel_regions": [
+  {"gene": "HEXA", "chrom": "chr15", "start": 72346527, "end": 72346710, "inheritance": "AR", "note": "HEXA exon 11 coding (NM_000520.6 c.1147-c.1330)"},
+  {"gene": "HEXA", "chrom": "chr15", "start": 72346235, "end": 72346325, "inheritance": "AR", "note": "HEXA exon 12 coding (NM_000520.6 c.1331-c.1421)"}
+ ]
+}
